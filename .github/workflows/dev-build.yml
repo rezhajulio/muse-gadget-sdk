@@ -65,7 +65,7 @@ jobs:
       - name: Configure (fetch managed components)
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
-          idf.py -B build-sticky-dualboot -DSDKCONFIG=build-sticky-dualboot/sdkconfig \
+          idf.py -B build-sticky-dualboot -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-sticky-dualboot/sdkconfig \
             -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.reterminal-sticky;devices/sdkconfig.reterminal-sticky-dualboot" \
             reconfigure
 
