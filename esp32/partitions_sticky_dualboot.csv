@@ -1,10 +1,16 @@
-# Rezha's reTerminal Sticky layout, confirmed from his 2026-12-15 dump.
-# Partition table at 0x8000. Do not flash this table over his; it exists so
-# the Muse build's size checks and generated table match the device.
+# Rezha's reTerminal Sticky dual-boot layout. Base layout confirmed from his
+# 2026-12-15 dump; muse_nvs added 2026-12-15 in the unused upper flash
+# (physical flash is 32 MB, the CrossPoint layout spans 16 MB) because the
+# shared 0x5000 nvs partition is full of factory/CrossPoint/Wi-Fi entries
+# and Muse pairing failed with ESP_ERR_NVS_NOT_ENOUGH_SPACE.
+# Partition table at 0x8000. app0/app1 offsets and sizes are unchanged, so
+# CrossPoint (app0) and its bootloader keep working; only the table binary
+# at 0x8000 needs one write to gain muse_nvs.
 # Name,    Type, SubType, Offset,   Size,    Flags
 nvs,       data, nvs,     0x9000,   0x5000,
 otadata,   data, ota,     0xe000,   0x2000,
 app0,      app,  ota_0,   0x10000,  0x640000,
 app1,      app,  ota_1,   0x650000, 0x640000,
-spiffs,    data, spiffs,  0xc90000, 0x360000,
+spiffs,    data, spiffs,  0xc90000,  0x360000,
 coredump,  data, coredump,0xff0000, 0x10000,
+muse_nvs,  data, nvs,     0x1000000,0x20000,

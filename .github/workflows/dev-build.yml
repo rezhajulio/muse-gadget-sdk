@@ -1,0 +1,100 @@
+# Fork CI: every push to dev builds the reTerminal Sticky dual-boot
+# profile (CrossPoint in app0, Muse in app1) and uploads the app binary.
+# No SDK token is embedded; the token is entered over serial on device.
+name: Dev build (Sticky dual boot)
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IDF_VERSION: v6.0.3
+  IDF_COMMIT: 76f5dedd9950a3012fee8fb7d5586df21fc67802
+
+concurrency:
+  group: dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Sticky dual-boot firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: esp32
+    env:
+      IDF_PATH: /home/runner/esp-idf
+      IDF_TOOLS_PATH: /home/runner/.espressif
+      IDF_CCACHE_ENABLE: "1"
+      CCACHE_DIR: /home/runner/.ccache
+      CCACHE_MAXSIZE: 250M
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install build prerequisites
+        run: |
+          timeout 300 sudo apt-get update -qq
+          timeout 300 sudo apt-get install -y -qq --no-install-recommends ccache flex bison gperf ninja-build > /dev/null
+
+      - name: Cache ESP-IDF
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /home/runner/esp-idf
+            /home/runner/.espressif
+          key: esp-idf-${{ env.IDF_VERSION }}-${{ runner.os }}-${{ runner.arch }}-esp32s3-${{ hashFiles('.github/esp32/setup_idf.sh') }}
+
+      - name: Set up ESP-IDF
+        run: ../.github/esp32/setup_idf.sh "$IDF_VERSION" "$IDF_COMMIT" esp32s3
+
+      - name: Cache ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.ccache
+          key: ccache-sticky-dualboot-${{ github.sha }}
+          restore-keys: ccache-sticky-dualboot-
+
+      - name: Configure (fetch managed components)
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build-sticky-dualboot -DSDKCONFIG=build-sticky-dualboot/sdkconfig \
+            -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.reterminal-sticky;devices/sdkconfig.reterminal-sticky-dualboot" \
+            reconfigure
+
+      # FreeInk main (86852d50, for SSD1677/SSD2677 runtime detection)
+      # needs two small ESP-IDF compatibility fixes that are not upstream
+      # yet; a fresh component fetch drops them, so apply after configure.
+      - name: Apply FreeInk IDF fixes
+        run: |
+          cd managed_components/freeink-sdk
+          git apply --check ../../patches/freeink-main-idf-fixes.patch 2>/dev/null \
+            && git apply ../../patches/freeink-main-idf-fixes.patch \
+            || patch -p1 --forward < ../../patches/freeink-main-idf-fixes.patch \
+            || echo "FreeInk fixes already applied or no longer needed"
+
+      - name: Build
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build-sticky-dualboot build
+
+      - name: Stage artifact
+        run: |
+          short="${GITHUB_SHA::7}"
+          mkdir -p out
+          cp build-sticky-dualboot/muse-gadget.bin "out/muse-sticky-dualboot-${short}.bin"
+          cp build-sticky-dualboot/partition_table/partition-table.bin "out/partition-table-sticky-dualboot-${short}.bin"
+          sha256sum out/*.bin | tee out/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: muse-sticky-dualboot-${{ github.sha }}
+          path: esp32/out/
+          if-no-files-found: error

@@ -436,6 +436,20 @@ menu "Muse"
         default "STICKY" if MUSE_BOARD_RETERMINAL_STICKY
         default ""
 
+    config MUSE_NVS_ISOLATED
+        bool "Store Muse state in a dedicated muse_nvs partition"
+        default n
+        help
+            Redirects all default-NVS operations (settings, Link pairing,
+            Wi-Fi, NimBLE bonds) to a partition labelled muse_nvs via
+            linker --wrap, for dual-boot boards whose shared "nvs"
+            partition belongs to the neighbouring firmware and may be
+            too small or full (pairing then fails with
+            ESP_ERR_NVS_NOT_ENOUGH_SPACE). The partition table must
+            carry a data/nvs partition named muse_nvs; without one the
+            firmware falls back to the default partition. Same
+            mechanism the WG1200 board uses in wxm_boot_mgr.c.
+
     config MUSE_STICKY_SD
         bool "Mount the reTerminal Sticky's microSD card at /sdcard"
         depends on MUSE_BOARD_RETERMINAL_STICKY

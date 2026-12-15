@@ -18,3 +18,11 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
 CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=n
 CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=n
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
+# Pairing failed on hardware 2026-12-15: the shared 0x5000 nvs partition
+# is full (ESP_ERR_NVS_NOT_ENOUGH_SPACE at pairing stage 'storage').
+# Give Muse its own muse_nvs partition in the unused upper flash
+# (partitions_sticky_dualboot.csv, 0x1000000/0x20000) and redirect all
+# default-NVS operations there. Physical flash is 32 MB.
+CONFIG_MUSE_NVS_ISOLATED=y
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="32MB"

@@ -50,6 +50,9 @@ if(CONFIG_MUSE_ENABLED)
         "muse_settings.c"
         "muse_text.c"
         "muse_lang.c")
+    if(CONFIG_MUSE_NVS_ISOLATED)
+        list(APPEND srcs "muse_nvs_isolation.c")
+    endif()
     if(CONFIG_MUSE_GADGET_BLE_AUDIO)
         # The passcode lock, with the v1.0 home (muse_home_ui.h): without them, the headers' stubs.
         list(APPEND srcs
@@ -420,7 +423,7 @@ idf_component_register(
     PRIV_REQUIRES ${muse_priv_requires}
 )
 
-if(CONFIG_MUSE_BOARD_WXM_WG1200)
+if(CONFIG_MUSE_BOARD_WXM_WG1200 OR CONFIG_MUSE_NVS_ISOLATED)
     target_link_options(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=nvs_flash_init"
         "-Wl,--wrap=nvs_flash_init_partition"
