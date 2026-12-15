@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Rezha Julio
+# SPDX-License-Identifier: Apache-2.0
 # Rezha's Sticky dual-boot layout (dump 2026-12-15): table at 0x8000,
 # app0/app1 6.25 MB each. App-only flash into app0; his bootloader and
 # partition table stay untouched.

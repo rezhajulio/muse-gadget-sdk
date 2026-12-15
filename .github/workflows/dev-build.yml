@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Rezha Julio
+# SPDX-License-Identifier: Apache-2.0
 # Fork CI: every push to dev builds the reTerminal Sticky dual-boot
 # profile (CrossPoint in app0, Muse in app1) and uploads the app binary.
 # No SDK token is embedded; the token is entered over serial on device.

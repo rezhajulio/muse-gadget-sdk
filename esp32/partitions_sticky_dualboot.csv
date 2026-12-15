@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Rezha Julio
+# SPDX-License-Identifier: Apache-2.0
 # Rezha's reTerminal Sticky dual-boot layout. Base layout confirmed from his
 # 2026-12-15 dump. The shared 0x5000 nvs partition is full of
 # factory/CrossPoint/Wi-Fi entries and Muse pairing failed with
