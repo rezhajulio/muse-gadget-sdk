@@ -35,6 +35,7 @@
 
 extern "C" {
 #include "muse_audio.h"
+#include "muse_dualboot.h"
 #include "muse_battery.h"
 #include "muse_ble.h"
 #include "muse_board.h"
@@ -69,7 +70,7 @@ static const Rect BACK = {8, 8, 56, 48};
 #define SHOWN_MAX 96
 #define TEXT_MAX (MUSE_TOKEN_MAX + 1)
 
-enum Page { HOME, WIFI, HATCH, BLE, SOUND, SLEEP, BATTERY, POWER, PROXY, TEXT, PAGE_COUNT };
+enum Page { HOME, WIFI, HATCH, BLE, SOUND, SLEEP, BATTERY, POWER, PROXY, TEXT, SWITCHFW, PAGE_COUNT };
 
 enum : ActionId {
     ACT_NAV = ACTION_SETTINGS_BASE,
@@ -105,6 +106,7 @@ enum : ActionId {
     ACT_PROXY_MODE,
     ACT_PROXY_FIELD,
     ACT_PROXY_SAVE,
+    ACT_SWITCH_FW,
     ACT_LAST,
 };
 
@@ -355,6 +357,7 @@ static bool s_proxy_saving;
 static char s_link_status[128], s_link_reset_lbl[24] = "Reset pairing", s_hatch_status[128];
 static char s_hatch_host[MUSE_HOST_MAX + 1], s_hatch_vm[MUSE_VM_MAX + 1], s_hatch_token[16], s_hatch_sdk[24];
 static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us, s_token_bad_us;
+static int64_t s_switch_armed_us;
 
 /* Bluetooth. */
 static char s_ble_status[96];
@@ -426,6 +429,8 @@ static void show(Page p)
         strlcpy(s_link_reset_lbl, "Reset pairing", sizeof(s_link_reset_lbl));
     } else if (p == BATTERY) {
         s_batt_shown_us = 0;
+    } else if (p == SWITCHFW) {
+        s_switch_armed_us = 0;
     }
     settings_tick();   /* fill it in now, not at the next tick */
 }
@@ -679,6 +684,15 @@ static void on_action(const ActionEvent &e, void *)
         show(HOME);
         muse_ui_show_face();
         muse_input_request_power_off();
+        break;
+    case ACT_SWITCH_FW:
+        /* Dual boot: restart into the other slot's firmware. Two taps
+         * within a few seconds, like the reset row. */
+        if (s_switch_armed_us && now - s_switch_armed_us < 5000000) {
+            muse_dualboot_switch();
+        } else {
+            s_switch_armed_us = now;
+        }
         break;
     case ACT_TEXT_SHOW: s_text_reveal = !s_text_reveal; break;
     case ACT_KB_KEY: s_entry.key(e.value, e.longPress); break;
@@ -1043,6 +1057,8 @@ static void page_home(Column &c)
     row(c, LV_SYMBOL_EYE_CLOSE, "Sleep", s_home_sleep, ACT_NAV, SLEEP);
     row(c, LV_SYMBOL_BATTERY_FULL, "Battery", s_home_battery, ACT_NAV, BATTERY);
     if (muse_board->power_off) row(c, LV_SYMBOL_POWER, "Power off", nullptr, ACT_NAV, POWER);
+    if (muse_dualboot_foreign_slot(nullptr, 0))
+        row(c, LV_SYMBOL_REFRESH, "Switch firmware", nullptr, ACT_NAV, SWITCHFW);
     note(c, s_about);
 }
 
@@ -1167,6 +1183,21 @@ static void page_power(Column &c)
     note(c, text);
 }
 
+static void page_switchfw(Column &c)
+{
+    char project[32] = "";
+    muse_dualboot_foreign_slot(project, sizeof(project));
+    char text[160];
+    snprintf(text, sizeof(text),
+             "Restart into the other firmware (%s)? Muse stays installed; "
+             "switch back from its menu, or hold both side keys at boot.",
+             project[0] ? project : "other slot");
+    note(c, text);
+    button(c, s_switch_armed_us ? "Tap again to switch" : LV_SYMBOL_REFRESH "  Switch firmware",
+           ACT_SWITCH_FW);
+    button(c, "Cancel", ACT_BACK);
+}
+
 /* Text entry, laid out as muse_settings_ui.c's for a screen 2" or more:
  * title over a one-line field, a Show button beside it for a password, and
  * the keyboard below. */
@@ -1251,7 +1282,7 @@ void settings_screen(Screen &screen)
         return;
     }
     static const char *const TITLES[PAGE_COUNT] = {"SETTINGS", "WI-FI", "MUSE", "BLUETOOTH", "SOUND",
-                                                   "AUTO-SLEEP", "BATTERY", "POWER", "PROXY", ""};
+                                                   "AUTO-SLEEP", "BATTERY", "POWER", "PROXY", "", "SWITCH"};
     title(screen, TITLES[s_page], s_page != HOME);
     Column c{&screen, g_w / 2 - LIST_W / 2, LIST_TOP - s_scroll};
     screen.target().setClipRect(Rect{0, LIST_TOP, (int16_t)g_w, (int16_t)(g_h - LIST_TOP)});
@@ -1265,6 +1296,7 @@ void settings_screen(Screen &screen)
     case SLEEP: page_sleep(c); break;
     case BATTERY: page_battery(c); break;
     case POWER: page_power(c); break;
+    case SWITCHFW: page_switchfw(c); break;
     default: break;
     }
     screen.target().setClipRect(Rect{0, 0, (int16_t)g_w, (int16_t)g_h});

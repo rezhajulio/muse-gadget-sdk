@@ -1,0 +1,20 @@
+# Rezha's Sticky dual-boot layout (dump 2026-12-15): table at 0x8000,
+# app0/app1 6.25 MB each. App-only flash into app0; his bootloader and
+# partition table stay untouched.
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_sticky_dualboot.csv"
+# His otadata state is ESP_OTA_IMG_UNDEFINED: the CrossPoint ecosystem
+# writes boot selection without rollback. Match it, so Muse's switch-back
+# (esp_ota_set_boot_partition) writes UNDEFINED instead of NEW; a NEW state
+# could make a rollback-enabled bootloader bounce CrossPoint back to Muse
+# if CrossPoint never marks itself valid. His bootloader is not replaced,
+# so Muse's own rollback setting only affects otadata state it writes.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
+# Stock Muse signs apps and verifies signatures on boot-partition switch
+# (SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT). CrossPoint is unsigned, so
+# esp_ota_set_boot_partition(app0) fails ESP_ERR_OTA_VALIDATE_FAILED
+# ("image valid, signature bad", seen in QEMU 2026-12-15). Dual boot with
+# an unsigned neighbour requires unsigned validation, like CrossPoint's.
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=n
+CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=n
+CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n

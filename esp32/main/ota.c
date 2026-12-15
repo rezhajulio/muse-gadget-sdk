@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "muse_dualboot.h"
 #include "muse_restart.h"
 #include "ota.h"
 #include "esp_app_desc.h"
@@ -683,6 +684,13 @@ static void ota_task(void *arg) {
     // esp_ota_write checks the image's first byte; esp_ota_end verifies the
     // whole image (chip, revision, SHA-256, and the signature when signing is
     // enabled) before it can boot.
+    /* Dual-boot coexistence: the next slot may hold another firmware
+     * (factory/CrossPoint), not an old Muse. Never overwrite it. */
+    if (muse_dualboot_ota_blocked()) {
+        result = OTA_RESULT_REFUSED;
+        snprintf(msg, sizeof(msg), "refused: other slot holds another firmware (dual boot)");
+        goto done;
+    }
     target = esp_ota_get_next_update_partition(NULL);
     err = target ? esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &update) : ESP_FAIL;
     if (err != ESP_OK) {

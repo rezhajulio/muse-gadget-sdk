@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "muse_dualboot.h"
 #include "muse_restart.h"
 #include "muse_bootguard.h"
 #include "app.h"
@@ -101,6 +102,10 @@ __attribute__((constructor)) static void reserve_dma_pool(void) {
 void app_main(void) {
 #if CONFIG_HOMEHUB_LED_BACKEND_STICKY_SSD1677 || CONFIG_MUSE_BOARD_RETERMINAL_STICKY
     sticky_power_hold();
+    /* Dual-boot escape hatch, before display/touch/UI: hold both side
+     * keys 2 s to restart into the other slot's firmware. No-op when
+     * the other slot is empty or Muse (stock layout). */
+    muse_dualboot_boot_check();
 #endif
 #if CONFIG_MUSE_POWER_TEST
     /* Opt-in standalone BSP diagnostic: no support-log persistence, normal

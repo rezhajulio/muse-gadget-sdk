@@ -41,6 +41,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "muse_dualboot.h"
 #include "muse_image_id.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -198,6 +199,10 @@ static int be_begin(void *ctx, uint32_t payload_len, uint32_t *resume_off)
     if (ss->open) {
         esp_ota_abort(ss->ota);
         ss->open = false;
+    }
+    if (muse_dualboot_ota_blocked()) {
+        /* Dual-boot coexistence: the other slot is another firmware. */
+        return MG_SMP_ENOTSUP;
     }
     ss->part = other_slot();
     if (!ss->part) {

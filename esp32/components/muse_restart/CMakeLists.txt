@@ -15,6 +15,7 @@
 # Restarts the firmware means to make, told apart from the ones it doesn't
 # (README.md): every board, Link-only builds too.
 set(srcs "muse_restart.c" "muse_restart_core.c" "muse_bootguard.c" "muse_bootguard_core.c" "muse_heapwatch.c"
+    "muse_dualboot.c"   # foreign-firmware slot guard + switch-back (muse_dualboot.h)
     "muse_local_press.c" "muse_local_press_core.c"   # the update's confirm press
     "muse_stack.c"    # CONFIG_MUSE_STACKS_IN_PSRAM: the slots' parked workers
     "muse_crashrec.c" "muse_crashrec_core.c")   # a crash's record, kept across the restart
@@ -25,6 +26,7 @@ idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include"
     PRIV_REQUIRES esp_system esp_rom esp_timer freertos log nvs_flash esp_app_format hal soc spi_flash
+                  app_update esp_partition esp_driver_gpio
 )
 
 # Every esp_reset_reason() caller sees the reason with the marker counted.

@@ -28,6 +28,7 @@
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "muse_dualboot.h"
 #include "muse_owner_keys.h"
 #include "muse_restart.h"
 #include "nvs.h"
@@ -137,8 +138,19 @@ static esp_err_t find(unsigned bit, const esp_partition_t **p)
  * emulation), any NVS partition (the Muse's own is wiped entry by entry; the others are their vendors'), the kept
  * labels, and those with a wipe of their own (k_parts: by label and subtype, as find() takes them). Every other one
  * is erased raw: a crash dump, and whatever a table adds. */
+/* Dual-boot coexistence: the other slot holds another firmware, so this
+ * NVS and every data partition are shared/foreign-owned. An owner change
+ * then wipes only Muse's own namespaces and no raw partition at all. */
+static bool dual_boot(void)
+{
+    static int cached = -1;
+    if (cached < 0) cached = muse_dualboot_foreign_slot(NULL, 0) != NULL;
+    return cached;
+}
+
 static bool not_raw(const esp_partition_t *p)
 {
+    if (dual_boot()) return true;   /* every data partition is the other firmware's */
     switch (p->subtype) {
         case ESP_PARTITION_SUBTYPE_DATA_OTA:
         case ESP_PARTITION_SUBTYPE_DATA_PHY:
@@ -234,6 +246,16 @@ enum { EARLY, LATE, LATE_BONDS, WIFI_ONLY };   /* before the pairing's erase, or
  * stack's bonds are ble_server.c's, but for a late part with no phone to keep, whose mark stays until they're gone. */
 static bool swept(const char *ns, const char *key, int phase, bool forget_wifi)
 {
+    if (dual_boot()) {
+        /* Only Muse's own namespaces; anything else is the other
+         * firmware's (incl. the shared Wi-Fi driver's store). */
+        static const char *const own[] = {MUSE_SETTINGS_NS, MUSE_LINK_NS, MUSE_CLOCK_NS, "mg",
+                                          "muse_apps", "owner_data", "nimble_bond", "mg_face",
+                                          "muse_boot", "mg_smp", "link_time", "muse_spk", "epd154g"};
+        bool mine = false;
+        for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) mine |= !strcmp(ns, own[i]);
+        if (!mine) return false;
+    }
     if (phase == WIFI_ONLY) return listed(k_keep_wifi, COUNT(k_keep_wifi), ns, key);
     if (listed(k_own, COUNT(k_own), ns, key)) return phase == LATE_BONDS;
     if (phase == LATE_BONDS) phase = LATE;

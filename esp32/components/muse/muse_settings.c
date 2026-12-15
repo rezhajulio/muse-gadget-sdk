@@ -28,6 +28,7 @@
 #if CONFIG_MUSE_APP_VIEW
 #include "muse_restart.h"
 #endif
+#include "muse_dualboot.h"
 
 #include "muse_link.h"
 #include "muse_owner_keys.h"
@@ -178,6 +179,12 @@ esp_err_t muse_settings_init(void)
 {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        if (muse_dualboot_foreign_slot(NULL, 0)) {
+            /* Shared NVS with the other firmware: erasing it would wipe
+             * factory/CrossPoint settings. Fail instead. */
+            ESP_LOGE(TAG, "NVS needs recovery but is shared (dual boot); refusing to erase");
+            return err;
+        }
         ESP_LOGW(TAG, "NVS layout changed, erasing");
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();

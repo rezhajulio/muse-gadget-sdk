@@ -43,7 +43,7 @@ dependencies:
   # The device string is always defined, including on non-e-ink builds.
   freeink-sdk:
     git: https://github.com/Free-Ink/freeink-sdk.git
-    version: 2c047df7792cedece1191503793f18f5d8f1c695
+    version: 86852d5077c40069722cbb5f4e11835a3c23a988
     rules:
       - if: "$CONFIG{MUSE_FREEINK_DEVICE} != \"\""
   # Only fetched/linked for boards with a BMI270 and an enabled capability registry.

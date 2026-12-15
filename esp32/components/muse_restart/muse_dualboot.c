@@ -1,0 +1,118 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "muse_dualboot.h"
+
+#include <string.h>
+#include "driver/gpio.h"
+#include "esp_app_desc.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "muse_restart.h"
+
+static const char *TAG = "muse_dualboot";
+
+/* reTerminal Sticky side keys (board_reterminal_sticky.c): up GPIO5,
+ * down GPIO6, both active low with pull-ups. */
+#define KEY_UP GPIO_NUM_5
+#define KEY_DOWN GPIO_NUM_6
+#define HOLD_MS 2000
+#define POLL_MS 50
+
+const esp_partition_t *muse_dualboot_foreign_slot(char *desc_project, unsigned desc_cap)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+    if (!running || !next || next == running) return NULL;
+    esp_app_desc_t desc;
+    if (esp_ota_get_partition_description(next, &desc) != ESP_OK) return NULL;
+    const esp_app_desc_t *mine = esp_app_get_description();
+    if (mine && strcmp(desc.project_name, mine->project_name) == 0) return NULL;
+    if (desc_project && desc_cap) {
+        strlcpy(desc_project, desc.project_name, desc_cap);
+    }
+    return next;
+}
+
+bool muse_dualboot_ota_blocked(void)
+{
+    char project[sizeof(((esp_app_desc_t *)0)->project_name)];
+    const esp_partition_t *foreign = muse_dualboot_foreign_slot(project, sizeof(project));
+    if (foreign) {
+        ESP_LOGW(TAG, "OTA refused: other slot '%s' holds foreign firmware '%s'",
+                 foreign->label, project);
+    }
+    return foreign != NULL;
+}
+
+esp_err_t muse_dualboot_switch(void)
+{
+    char project[sizeof(((esp_app_desc_t *)0)->project_name)];
+    const esp_partition_t *foreign = muse_dualboot_foreign_slot(project, sizeof(project));
+    if (!foreign) {
+        ESP_LOGW(TAG, "switch requested but no foreign firmware in the other slot");
+        return ESP_ERR_NOT_FOUND;
+    }
+    esp_err_t err = esp_ota_set_boot_partition(foreign);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_set_boot_partition('%s') failed: %s",
+                 foreign->label, esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGW(TAG, "boot partition set to '%s' (%s @0x%lx); restarting",
+             foreign->label, project, (unsigned long)foreign->address);
+    muse_restart_soon(MUSE_RESTART_OTHER);
+    return ESP_OK;
+}
+
+static bool combo_held(void)
+{
+    return gpio_get_level(KEY_UP) == 0 && gpio_get_level(KEY_DOWN) == 0;
+}
+
+void muse_dualboot_boot_check(void)
+{
+    char project[sizeof(((esp_app_desc_t *)0)->project_name)];
+    const esp_partition_t *foreign = muse_dualboot_foreign_slot(project, sizeof(project));
+    if (!foreign) return;
+    ESP_LOGI(TAG, "dual boot: other slot '%s' holds '%s'; OTA self-update disabled, "
+                  "Settings > Switch firmware available", foreign->label, project);
+
+    const gpio_config_t keys = {
+        .pin_bit_mask = BIT64(KEY_UP) | BIT64(KEY_DOWN),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    if (gpio_config(&keys) != ESP_OK || !combo_held()) return;
+
+    ESP_LOGW(TAG, "side keys held at boot: keep holding %d ms to switch to '%s'",
+             HOLD_MS, project);
+    for (int held = 0; held < HOLD_MS; held += POLL_MS) {
+        vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+        if (!combo_held()) {
+            ESP_LOGI(TAG, "side keys released early; staying in Muse");
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "deliberate %d ms hold: switching firmware", HOLD_MS);
+    if (muse_dualboot_switch() == ESP_OK) {
+        /* muse_restart_soon runs on its own task; park here so app_main
+         * does not race ahead into UI/radio init before the restart. */
+        for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
