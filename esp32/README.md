@@ -401,6 +401,14 @@ Full Muse LVGL builds can mirror their screen and controls over the console
 cable with `MUSE_MIRROR=1`. See [the mirror guide](docs/mirror.md) for building
 the opt-in firmware, starting the desktop viewer, and saving captures.
 
+## QEMU testing
+
+Boot, partition/OTA layout, and dual-boot switch logic can be tested in
+Espressif QEMU before touching hardware; Wi-Fi, BLE, panel, touch, and
+mic cannot. See [QEMU testing](docs/qemu-testing.md) for the procedure,
+the octal-PSRAM segfault workaround (QEMU-only build — never flash it),
+and the log assertions.
+
 ## Power characterization
 
 Start at [Power profiling](docs/power/README.md). Read the

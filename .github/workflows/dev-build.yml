@@ -6,6 +6,13 @@ name: Dev build (Sticky dual boot)
 on:
   push:
     branches: [dev]
+    # Docs-only pushes must not rebuild/republish dev-latest.
+    paths-ignore:
+      - 'docs/**'
+      - '**/docs/**'
+      - '**.md'
+      - 'LICENSE'
+      - 'CODE_OF_CONDUCT.md'
   workflow_dispatch:
 
 permissions:
