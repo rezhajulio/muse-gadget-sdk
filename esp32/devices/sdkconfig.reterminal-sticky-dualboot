@@ -20,9 +20,10 @@ CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=n
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
 # Pairing failed on hardware 2026-12-15: the shared 0x5000 nvs partition
 # is full (ESP_ERR_NVS_NOT_ENOUGH_SPACE at pairing stage 'storage').
-# Give Muse its own muse_nvs partition in the unused upper flash
-# (partitions_sticky_dualboot.csv, 0x1000000/0x20000) and redirect all
-# default-NVS operations there. Physical flash is 32 MB.
+# Give Muse its own muse_nvs partition (partitions_sticky_dualboot.csv,
+# former coredump slot 0xff0000/0x10000) and redirect all default-NVS
+# operations there. The CrossPoint bootloader is configured for 16 MB
+# flash and rejects partitions beyond 0x1000000 despite the 32 MB chip.
 CONFIG_MUSE_NVS_ISOLATED=y
-CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
-CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
