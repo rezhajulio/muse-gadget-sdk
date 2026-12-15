@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   IDF_VERSION: v6.0.3
@@ -98,3 +98,32 @@ jobs:
           name: muse-sticky-dualboot-${{ github.sha }}
           path: esp32/out/
           if-no-files-found: error
+
+      # Rolling prerelease with raw .bin assets (not the artifact zip).
+      - name: Publish dev-latest prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA::7}"
+          cat > out/release-notes.md <<NOTES
+          Rolling dev build of Muse Gadget firmware for reTerminal Sticky
+          (dual boot: CrossPoint in app0, Muse in app1).
+          Commit: ${GITHUB_SHA}
+
+          Flash the app .bin app-only to app1 (0x650000), baud 230400:
+
+              esptool --chip esp32s3 -p PORT -b 230400 write-flash 0x650000 muse-sticky-dualboot-${short}.bin
+
+          Flash the partition table bin to 0x8000 only when the layout changes.
+          Do NOT flash the CI artifact zip; download the .bin assets here.
+          No SDK token is embedded in this build; enter it over serial.
+          NOTES
+          gh release delete dev-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create dev-latest \
+            "out/muse-sticky-dualboot-${short}.bin" \
+            "out/partition-table-sticky-dualboot-${short}.bin" \
+            out/SHA256SUMS.txt \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Muse Sticky dual-boot dev (${short})" \
+            --notes-file out/release-notes.md
