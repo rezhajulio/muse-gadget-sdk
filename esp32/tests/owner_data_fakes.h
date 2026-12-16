@@ -123,3 +123,15 @@ void muse_wakeword_set_enabled(bool on);
 void muse_settings_set_photo_notes(bool on);
 void muse_settings_set_voice_notes(bool on);
 void muse_restart_set_pre(void (*fn)(void));
+
+/* muse_dualboot.h: no foreign firmware in the other slot on the host, so
+ * dual_boot() reads only the partition table (a muse_nvs partition). */
+static inline const esp_partition_t *muse_dualboot_foreign_slot(char *desc_project, unsigned desc_cap)
+{
+    (void)desc_project;
+    (void)desc_cap;
+    return 0;
+}
+static inline bool muse_dualboot_ota_blocked(void) { return false; }
+static inline esp_err_t muse_dualboot_switch(void) { return 0x105; }
+static inline void muse_dualboot_boot_check(void) {}

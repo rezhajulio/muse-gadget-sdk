@@ -177,3 +177,14 @@ esp_err_t nvs_set_str(nvs_handle_t, const char *, const char *);
 esp_err_t nvs_commit(nvs_handle_t);
 esp_err_t nvs_erase_key(nvs_handle_t, const char *);
 void nvs_close(nvs_handle_t);
+
+/* muse_dualboot.h: no foreign firmware in the other slot on the host. */
+static inline const void *muse_dualboot_foreign_slot(char *desc_project, unsigned desc_cap)
+{
+    (void)desc_project;
+    (void)desc_cap;
+    return 0;
+}
+static inline bool muse_dualboot_ota_blocked(void) { return false; }
+static inline esp_err_t muse_dualboot_switch(void) { return 0x105; }
+static inline void muse_dualboot_boot_check(void) {}
