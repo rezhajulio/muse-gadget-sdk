@@ -70,7 +70,7 @@ static Page s_page = WIFI, s_text_back = WIFI;
 static int s_scroll, s_saved_n, s_forget_armed;
 static uint32_t s_shown_scan_gen;
 static bool s_changed, s_text_password, s_text_reveal;
-static int64_t s_link_reset_armed_us, s_batt_shown_us;
+static int64_t s_link_reset_armed_us, s_batt_shown_us, s_switch_armed_us;
 static char s_link_reset_lbl[24], s_text_title[SHOWN_MAX], s_text_hint[64], s_join_ssid[MUSE_SSID_MAX+1];
 static char *s_text;
 static size_t s_text_max;
