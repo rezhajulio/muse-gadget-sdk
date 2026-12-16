@@ -68,8 +68,9 @@ static SemaphoreHandle_t s_lock = NULL;
 #define STORE_NAMESPACE "homehub"
 #define STORE_VERSION 1
 // The partition nvs_open() reaches, whose room the saves check: on the WG1200
-// its own beside WeatherXM's (wxm_boot_mgr.c sends every nvs_open there).
-#if CONFIG_MUSE_BOARD_WXM_WG1200
+// its own beside WeatherXM's (wxm_boot_mgr.c sends every nvs_open there), and
+// on a dual-boot build the isolated muse_nvs (muse_nvs_isolation.c likewise).
+#if CONFIG_MUSE_BOARD_WXM_WG1200 || CONFIG_MUSE_NVS_ISOLATED
 #define STORE_PARTITION "muse_nvs"
 #else
 #define STORE_PARTITION NULL
