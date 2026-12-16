@@ -151,10 +151,13 @@ static bool dual_boot(void)
 {
     static int cached = -1;
     if (cached < 0) {
-        cached = CONFIG_MUSE_NVS_ISOLATED ||
-                 esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
+#if CONFIG_MUSE_NVS_ISOLATED
+        cached = 1;
+#else
+        cached = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
                                           MUSE_NVS_PART) != NULL ||
                  muse_dualboot_foreign_slot(NULL, 0) != NULL;
+#endif
     }
     return cached;
 }
