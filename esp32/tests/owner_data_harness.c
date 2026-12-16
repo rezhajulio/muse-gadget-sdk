@@ -144,6 +144,13 @@ esp_err_t esp_partition_find_first_err(esp_partition_type_t type, esp_partition_
     return ESP_ERR_NOT_FOUND;
 }
 
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_partition_subtype_t subtype,
+                                                const char *label) {
+    const esp_partition_t *partition = NULL;
+    esp_partition_find_first_err(type, subtype, label, &partition);
+    return partition;
+}
+
 static struct part *of(const esp_partition_t *p) {
     for (size_t i = 0; i < NPARTS; i++) {
         if (&s_parts[i].p == p) return &s_parts[i];

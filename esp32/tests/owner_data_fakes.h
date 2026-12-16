@@ -63,6 +63,8 @@ typedef struct {
 } esp_partition_t;
 esp_err_t esp_partition_find_first_err(esp_partition_type_t type, esp_partition_subtype_t subtype, const char *label,
                                        const esp_partition_t **partition);
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_partition_subtype_t subtype,
+                                                const char *label);
 typedef struct esp_partition_iterator_opaque_ *esp_partition_iterator_t;
 esp_err_t esp_partition_find_err(esp_partition_type_t type, esp_partition_subtype_t subtype, const char *label,
                                  esp_partition_iterator_t *it);
