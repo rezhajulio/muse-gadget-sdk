@@ -527,6 +527,11 @@ static bool hand_set_muse(void) {
 #else
 #define QUEUE_RAW 1
 #endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#define RAW_WIPE 0   /* dual-boot table (muse_nvs beside WeatherXM's): raw partitions are the other firmware's */
+#else
+#define RAW_WIPE 1
+#endif
 #if (CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR) && !CONFIG_MUSE_WASM_APPS
 #define FILES_LIVE 1   /* the avatar or its pixel pack mounts files: closed to it at once, erased once it can't be reading them */
 #else
@@ -558,8 +563,8 @@ static void a_reset_wipes_every_owner_partition(void) {
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
-    expect_wiped("crash", true);   /* whatever the last owner's tasks held when it panicked */
-    expect_wiped("notes", true);   /* and one a table adds: wiped without being listed */
+    expect_wiped("crash", RAW_WIPE);   /* whatever the last owner's tasks held when it panicked */
+    expect_wiped("notes", RAW_WIPE);   /* and one a table adds: wiped without being listed */
     assert(s_queue_forgets == (QUEUE_RAW ? 0 : 1));
     others_kept();
     assert(apps_marked() == !APPS_RAW);   /* gone with them, or the apps' store's, cleared by its own wipe */
@@ -848,7 +853,7 @@ static void a_boot_wipes_only_what_is_marked(void) {
     nvs_handle_t h;
     assert(nvs_open(MARK_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, rk("crash"), 1) == ESP_OK);
     owner_data_resume();
-    expect_wiped("crash", true);
+    expect_wiped("crash", RAW_WIPE);
     assert(kept("notes"));
     owned();
     s_table_fails = true;   /* the table can't be listed at boot: nothing marked, so nothing goes */
@@ -859,8 +864,8 @@ static void a_boot_wipes_only_what_is_marked(void) {
     owned();
     assert(nvs_open(MARK_NS, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, "coredump", 1) == ESP_OK);
     owner_data_resume();
-    expect_wiped("crash", true);
-    assert(kept("notes") && !find(MARK_NS, "coredump"));
+    expect_wiped("crash", RAW_WIPE);
+    assert(kept("notes") && !!find(MARK_NS, "coredump") == !RAW_WIPE);   /* dual boot: the mark stays, unacted on */
     /* Two labels alike in their first characters never share a mark. */
     char a[16];
     snprintf(a, sizeof(a), "%s", rk("measurements_a"));
@@ -896,13 +901,13 @@ static void a_power_cut_before_the_erase_is_finished_at_boot(void) {
     /* What the next image reads, whichever it is: the apps' store's and the offline queue's marks. */
     assert(apps_marked());   /* the raw wipe's, or the apps' store's own */
     assert(queue_marked() == SIZE);
-    assert(kept("crash") && core_marked());
+    assert(kept("crash") && core_marked() == RAW_WIPE);   /* dual boot: raw partitions are not marked */
     s_task_fails = false;
     owner_data_resume();
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
-    expect_wiped("crash", true);
+    expect_wiped("crash", RAW_WIPE);
     assert(!core_marked());
     /* With BLE audio the queue resumes its own wipe when it mounts: its mark stays for it. */
     assert(apps_marked() == !APPS_RAW && queue_marked() == (QUEUE_RAW ? 0 : SIZE));
@@ -966,7 +971,7 @@ static void an_unrecorded_wipe_says_so(void) {
     s_nvs_fails = false;
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
-    expect_wiped("crash", true);
+    expect_wiped("crash", RAW_WIPE);
     others_kept();
     printf("an unrecorded wipe is reported\n");
 }
@@ -981,8 +986,8 @@ static void an_unreadable_mark_is_a_wipe_owed(void) {
         const char *ns, *key, *label;
         bool raw;
     } marks[] = {
-        {MARK_NS, crash, "crash", true},
-        {MARK_NS, notes, "notes", true},
+        {MARK_NS, crash, "crash", RAW_WIPE},
+        {MARK_NS, notes, "notes", RAW_WIPE},
         {STORE_NS, STORE_KEY, "apps", APPS_RAW},    /* else the apps' store reads it (below) */
         {QUEUE_NS, QUEUE_KEY, "mg_queue", QUEUE_RAW},   /* else the offline queue reads it */
     };

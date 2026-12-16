@@ -162,6 +162,17 @@ static bool dual_boot(void)
     return cached;
 }
 
+/* The NVS being swept is the other firmware's too: dual boot on a table
+ * with no muse_nvs of Muse's own (an isolated build on an old table
+ * falls back to the shared nvs). With muse_nvs present the swept
+ * partition is Muse's alone, so every namespace in it is Muse's. */
+static bool shared_nvs(void)
+{
+    return dual_boot() &&
+           esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
+                                    MUSE_NVS_PART) == NULL;
+}
+
 static bool not_raw(const esp_partition_t *p)
 {
     if (dual_boot()) return true;   /* every data partition is the other firmware's */
@@ -260,12 +271,13 @@ enum { EARLY, LATE, LATE_BONDS, WIFI_ONLY };   /* before the pairing's erase, or
  * stack's bonds are ble_server.c's, but for a late part with no phone to keep, whose mark stays until they're gone. */
 static bool swept(const char *ns, const char *key, int phase, bool forget_wifi)
 {
-    if (dual_boot()) {
+    if (shared_nvs()) {
         /* Only Muse's own namespaces; anything else is the other
          * firmware's (incl. the shared Wi-Fi driver's store). */
         static const char *const own[] = {MUSE_SETTINGS_NS, MUSE_LINK_NS, MUSE_CLOCK_NS, "mg",
                                           "muse_apps", "owner_data", "nimble_bond", "mg_face",
-                                          "muse_boot", "mg_smp", "link_time", "muse_spk", "epd154g"};
+                                          "muse_boot", "mg_smp", "link_time", "muse_spk", "epd154g",
+                                          "muse_battery", WG1200_NS};
         bool mine = false;
         for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) mine |= !strcmp(ns, own[i]);
         if (!mine) return false;
