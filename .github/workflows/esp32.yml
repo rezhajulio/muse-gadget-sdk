@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Free-Ink/freeink-sdk
-          ref: fe8d01fd4ceaa18fa60f9eed5d2577f25d7103d8
+          ref: 86852d5077c40069722cbb5f4e11835a3c23a988
           path: freeink-host-source
           persist-credentials: false
 
