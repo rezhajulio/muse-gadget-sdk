@@ -35,9 +35,24 @@ while IFS=$'\t' read -r -u 3 board target overlays; do   # fd 3: the builds may 
     # each board starts without them, as in a fresh checkout.
     rm -rf build managed_components dependencies.lock
     s=$(date +%s)
+    # Configure first so managed components are fetched, then apply the
+    # fork's FreeInk IDF fixes (as dev-build.yml does): without the
+    # nvs_flash PRIV_REQUIRES, the reTerminal Sticky boards fail with
+    # "nvs.h: No such file or directory" in UcVcom.cpp.
     timeout "$limit" idf.py -B build -DIDF_TARGET="$target" -DSDKCONFIG=build/sdkconfig \
-        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults$overlays" build
+        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults$overlays" reconfigure
     rc=$?
+    if [ $rc = 0 ] && [ -d managed_components/freeink-sdk ]; then
+        (cd managed_components/freeink-sdk &&
+            { git apply --check ../../patches/freeink-main-idf-fixes.patch 2>/dev/null &&
+                git apply ../../patches/freeink-main-idf-fixes.patch ||
+                patch -p1 --forward < ../../patches/freeink-main-idf-fixes.patch ||
+                echo "FreeInk fixes already applied or no longer needed"; })
+    fi
+    if [ $rc = 0 ]; then
+        timeout "$limit" idf.py -B build build
+        rc=$?
+    fi
     t=$(( $(date +%s) - s ))
     if [ $rc = 0 ]; then
         if NAME=$(BOARD="$board" python3 -c 'import json, os; print(next((b["name"] for b in json.load(open("../web-flasher/boards.json")) if b["board"] == os.environ["BOARD"]), ""))'); then
