@@ -33,6 +33,7 @@ static const char *TAG = "muse_dualboot";
 #define KEY_DOWN GPIO_NUM_6
 #define HOLD_MS 2000
 #define POLL_MS 50
+#define PARK_MS 5000
 
 const esp_partition_t *muse_dualboot_foreign_slot(char *desc_project, unsigned desc_cap)
 {
@@ -112,7 +113,14 @@ void muse_dualboot_boot_check(void)
     ESP_LOGW(TAG, "deliberate %d ms hold: switching firmware", HOLD_MS);
     if (muse_dualboot_switch() == ESP_OK) {
         /* muse_restart_soon runs on its own task; park here so app_main
-         * does not race ahead into UI/radio init before the restart. */
-        for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+         * does not race ahead into UI/radio init before the restart.
+         * Bounded: if the restart never lands, continue normal boot
+         * instead of hanging forever — otadata already points at the
+         * other slot, so the next boot retries the switch. */
+        for (int waited = 0; waited < PARK_MS; waited += 1000) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        ESP_LOGW(TAG, "restart did not land within %d ms; continuing boot "
+                      "(otadata already set, next boot switches)", PARK_MS);
     }
 }
