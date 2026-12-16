@@ -91,11 +91,28 @@ static esp_err_t init(void)
         .mode = GPIO_MODE_OUTPUT,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&outputs), TAG, "output GPIOs");
+    /* Cross-firmware pad holds: in the dual-boot layout the other
+     * firmware (CrossPlay, via FreeInk PowerManager::
+     * powerDownRailsForSleep()) pad-holds the SD (GPIO10), mic
+     * (GPIO38) and touch (GPIO42) rail enables at their OFF level
+     * before deep sleep -- all three are active-high, so LOW. A pad
+     * hold survives the wake reset and the esp_restart() that
+     * switches slots, and while it is latched gpio_set_level() only
+     * updates the output register: the pad itself never moves. That
+     * left the mic unpowered (silent voice notes) after switching
+     * over from a CrossPlay sleep, and would do the same to the SD
+     * and touch rails. Preload each desired level, then release the
+     * hold so the pad takes it without a glitch. (The display rail
+     * GPIO47 and RST GPIO17 are held the same way, but FreeInk's
+     * display begin() releases those itself.) */
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_8, 1), TAG, "SD chip select");
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_10, 1), TAG, "SD power");
+    ESP_RETURN_ON_ERROR(gpio_hold_dis(GPIO_NUM_10), TAG, "release SD power hold");
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_38, 0), TAG, "mic power");
+    ESP_RETURN_ON_ERROR(gpio_hold_dis(GPIO_NUM_38), TAG, "release mic power hold");
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_39, 0), TAG, "charger enable");
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_42, 1), TAG, "touch power");
+    ESP_RETURN_ON_ERROR(gpio_hold_dis(GPIO_NUM_42), TAG, "release touch power hold");
     const gpio_config_t inputs = {
         .pin_bit_mask = BIT64(9) | BIT64(40),
         .mode = GPIO_MODE_INPUT,
