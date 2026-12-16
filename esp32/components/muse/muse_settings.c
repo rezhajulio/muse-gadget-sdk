@@ -31,6 +31,7 @@
 #include "muse_dualboot.h"
 
 #include "muse_link.h"
+#include "muse_nvs_isolation.h"
 #include "muse_owner_keys.h"
 #include "muse_server_hosts.h"
 
@@ -179,17 +180,20 @@ esp_err_t muse_settings_init(void)
 {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-#if !CONFIG_MUSE_NVS_ISOLATED
-        if (muse_dualboot_foreign_slot(NULL, 0)) {
-            /* Shared NVS with the other firmware: erasing it would wipe
-             * factory/CrossPoint settings. Fail instead. With an isolated
-             * muse_nvs partition the erase below only touches Muse's own
-             * partition, so recovery is safe (and needed on first boot if
-             * the region held stale data). */
+        /* Shared NVS with the other firmware: erasing it would wipe
+         * factory/CrossPoint settings. Fail instead. An isolated build erases
+         * muse_nvs, its own partition, but only when the flashed table carries
+         * it: an old table without one falls back to the shared nvs. */
+        bool shared;
+#if CONFIG_MUSE_NVS_ISOLATED
+        shared = !muse_nvs_present();
+#else
+        shared = muse_dualboot_foreign_slot(NULL, 0) != NULL;
+#endif
+        if (shared) {
             ESP_LOGE(TAG, "NVS needs recovery but is shared (dual boot); refusing to erase");
             return err;
         }
-#endif
         ESP_LOGW(TAG, "NVS layout changed, erasing");
         ESP_ERROR_CHECK(nvs_flash_erase());
         err = nvs_flash_init();

@@ -54,6 +54,9 @@
 #else
 #define MUSE_NVS "nvs"
 #endif
+/* The isolated NVS a dual-boot table carries (muse_nvs_isolation.c): where the Muse's own entries are, and the mark
+ * of a table whose other data partitions belong to the other firmware. */
+#define MUSE_NVS_PART "muse_nvs"
 
 /* Partitions this image erases itself: the rest have an owner here (owner_data.h). */
 #if !CONFIG_MUSE_WASM_APPS
@@ -138,13 +141,21 @@ static esp_err_t find(unsigned bit, const esp_partition_t **p)
  * emulation), any NVS partition (the Muse's own is wiped entry by entry; the others are their vendors'), the kept
  * labels, and those with a wipe of their own (k_parts: by label and subtype, as find() takes them). Every other one
  * is erased raw: a crash dump, and whatever a table adds. */
-/* Dual-boot coexistence: the other slot holds another firmware, so this
- * NVS and every data partition are shared/foreign-owned. An owner change
- * then wipes only Muse's own namespaces and no raw partition at all. */
+/* Dual-boot coexistence: the table carries muse_nvs, so this NVS is Muse's own and the rest is the other
+ * firmware's (a shared nvs, a spiffs beside them). An owner change then wipes only Muse's own namespaces and no raw
+ * partition at all. The partition, not only the neighbour slot's app descriptor, is the test: a slot erased or never
+ * written has no descriptor, and the wipe then raw-erased the neighbour's spiffs at 0xc90000. A build with the NVS
+ * isolation is the Sticky's overlay and only ever runs on that table, so it counts too, table rewritten or not; the
+ * descriptor still counts on an ordinary table whose other slot holds another firmware. */
 static bool dual_boot(void)
 {
     static int cached = -1;
-    if (cached < 0) cached = muse_dualboot_foreign_slot(NULL, 0) != NULL;
+    if (cached < 0) {
+        cached = CONFIG_MUSE_NVS_ISOLATED ||
+                 esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
+                                          MUSE_NVS_PART) != NULL ||
+                 muse_dualboot_foreign_slot(NULL, 0) != NULL;
+    }
     return cached;
 }
 

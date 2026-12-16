@@ -1,0 +1,41 @@
+/*
+ * Copyright (c) 2026 Rezha Julio
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Whether the Muse's NVS is its own (muse_nvs_isolation.c). With the
+ * isolation compiled in, every default-NVS call is redirected to the
+ * muse_nvs partition, so an erase there touches Muse's partition alone;
+ * without that partition in the flashed table nothing is redirected and
+ * the same erase lands in the nvs the neighbouring firmware also writes.
+ * muse_settings.c's recovery erase asks before it wipes.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+
+#include "sdkconfig.h"
+
+#if CONFIG_MUSE_NVS_ISOLATED
+
+bool muse_nvs_present(void);
+
+#else
+
+/* No redirection compiled in: every call goes where it names. */
+static inline bool muse_nvs_present(void) { return false; }
+
+#endif
