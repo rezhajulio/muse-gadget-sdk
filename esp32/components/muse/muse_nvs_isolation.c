@@ -35,6 +35,7 @@
 
 #include "esp_log.h"
 #include "esp_partition.h"
+#include "muse_nvs_isolation.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
@@ -46,7 +47,7 @@
 static const char *TAG = "muse_nvs";
 #define MUSE_NVS_PART "muse_nvs"
 
-static bool muse_nvs_present(void)
+bool muse_nvs_present(void)
 {
     static int present = -1;
     if (present < 0) {
