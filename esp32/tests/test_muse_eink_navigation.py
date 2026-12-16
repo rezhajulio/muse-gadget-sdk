@@ -145,7 +145,7 @@ class MuseEinkNavigationTest(unittest.TestCase):
 
     def test_ci_freeink_source_matches_dependency_pin_and_read_only_checkout(self):
         manifest = (ROOT / "components/muse/idf_component.yml").read_text()
-        pin = re.search(r"freeink-sdk:\s+git:.*?\s+version: ([0-9a-f]{40})", manifest).group(1)
+        pin = re.search(r"freeink-sdk:\s+git:.*?\s+version: ([0-9a-f]{40})", manifest, re.S).group(1)
         workflow = (ROOT.parent / ".github/workflows/esp32.yml").read_text()
         self.assertIn(f"ref: {pin}", workflow)
         self.assertIn("repository: Free-Ink/freeink-sdk", workflow)
