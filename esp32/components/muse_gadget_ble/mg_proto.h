@@ -267,6 +267,15 @@ typedef struct {
     uint8_t (*link_mode)(void *ctx);
     bool (*set_link_mode)(void *ctx, uint8_t mode);
     void (*link_params)(void *ctx, uint8_t out[6]);
+    /*
+     * ---- push-to-talk off (optional; NULL: nothing, as before) ----
+     * Push-to-talk went from on to off (set_settings, a new challenge), called where it changes: an off and an on in
+     * one write, or in one pump of queued commands, each come here. True: the open capture's output still queued
+     * goes unsent (a held turn's whole, the bench guard's held turn whole, else all of its audio not yet sent, an
+     * earlier capture's kept whole; its queued gestures still go, and its stop_mic comes with mg_proto_live_end).
+     * A held turn goes with everything queued inside it, a client's capture begun meanwhile included.
+     */
+    bool (*ptt_off)(void *ctx);
 } mg_proto_ops_t;
 
 
@@ -670,6 +679,7 @@ typedef struct {
 
     bool audio_claimed;          /* the device's own sound (a chirp, a bench test, a saved note) has the audio path */
     bool audio_paused;           /* ...and a Live call's reply stream waits for it, its audio kept (mg_proto_play_held) */
+    bool audio_yields;           /* ...a sound that gives way to a client's reply (mg_proto_claim_audio_idle) */
     bool turn;                   /* a push-to-talk turn holds the speaker: playback waits, starts are taken */
     uint8_t stops_owed;          /* client stop_streaming answers owed for the playing stream (each answered once) */
     uint32_t mic_stop_seq;       /* the arrival of this connection's latest stop_mic: a start_mic before it never runs */
@@ -1177,6 +1187,14 @@ int mg_reply_stats_format(const mg_reply_stats_t *s, bool json, char *out, size_
  * speaker), so the reply pauses rather than ducks under the sound.
  */
 void mg_proto_claim_audio(mg_proto_t *p, bool claim);
+/* mg_proto_claim_audio(p, true) only while no stream is open (a Live call's included) and the playback task
+ * has written out the last one (writing), which are left as they are; true if claimed. In one step under the
+ * caller's lock: a start after it is held, and mg_proto_sound_yield_owed() says so, for the sound to stop. */
+bool mg_proto_claim_audio_idle(mg_proto_t *p);
+/* A client's reply started under a claim from mg_proto_claim_audio_idle() and waits for the sound to stop. */
+bool mg_proto_sound_yield_owed(const mg_proto_t *p);
+/* The device has the speaker (its own sound, or a push-to-talk turn): a stream that hasn't played writes nothing. */
+bool mg_proto_speaker_claimed(const mg_proto_t *p);
 /* The playback task holds the stream (it plays nothing and pops nothing): a
  * push-to-talk turn, the device's own sound pausing a Live call's reply, or
  * a talk press's touch-down (mg_proto_barge_pause). */

@@ -810,8 +810,9 @@ class MgBleTest(unittest.TestCase):
         poll = inp[inp.index("unsigned own = muse_board->poll_buttons();"):]
         self.assertLess(poll.index("muse_input_press(MUSE_PRESS_KEY);"), poll.index("unsigned keys = own | bench_talk();"))
         self.assertEqual(inp.count("muse_input_press(MUSE_PRESS_"), 1)
-        for f in ("muse_home.c", "muse_ui.c"):
-            self.assertIn("if (muse_touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / f).read_text(), f)
+        self.assertIn("if (muse_touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / "muse_home.c").read_text())
+        # muse_ui.c's: a finger on the panel's own indev, never the cable mirror's (touch_real()).
+        self.assertIn("if (touch_real()) {\n            muse_input_press(MUSE_PRESS_PANEL);", (muse / "muse_ui.c").read_text())
         touch = (muse / "muse_touch.c").read_text()
         self.assertLess(touch.index("s_real = scripted < 0;"), touch.index("if (scripted >= 0) {"))
         ble = (MG / "mg_ble.c").read_text()
@@ -835,6 +836,48 @@ class MgBleTest(unittest.TestCase):
         self.assertLess(req.index("req->requested = false;"), req.index("bool r = req->requested"))
         proto = (MG / "mg_proto.h").read_text()
         self.assertIn("int64_t press_ms;", proto)
+
+    def test_the_player_says_when_a_stopped_stream_is_written_out(self) -> None:
+        # A stop (stop_streaming drop, a disconnect) sets the stream idle at once, but the playback task still
+        # writes the chunk it popped and then the tail. It holds s_play.writing from any look at a live stream until
+        # that tail is out, set and cleared under mg_lock, and mg_proto_claim_audio_idle() (mg_proto_harness) won't
+        # claim the speaker for a sound meanwhile: one writer at a time. The other way round, a stream held for the
+        # device's sound opens no decoder (held is checked before fresh; DONE isn't held, so a fresh DONE stream is
+        # finished before fresh too), and one that never played writes no tail
+        # while the device's claim, read under mg_lock, has the speaker. The loop itself isn't run on the host.
+        ble = (MG / "mg_ble.c").read_text()
+        player = ble[ble.index("static void player(void *arg)"):]
+        player = player[:player.index("\n}\n")]
+        top = player.index("mg_play_state_t state = s_play.state;")
+        lock = player.rindex("mg_lock();", 0, top)
+        unlock = player.index("mg_unlock();", top)
+        self.assertIn("if (state != MG_PLAY_IDLE) {\n            s_play.writing = true;", player[top:top + 200])
+        self.assertIn("bool claimed = mg_proto_speaker_claimed(&s_proto);", player[lock:unlock])
+        guard = "for (int i = 0; (spoke || !claimed) && i < MG_PLAY_TAIL_CHUNKS; i++)"
+        self.assertEqual(player.count("MG_PLAY_TAIL_CHUNKS"), 2)
+        self.assertEqual(player.count(guard), 2)
+        dropped = player.index("/* Dropped, or replaced by a new stream. */")
+        tail = player.index(guard, dropped)
+        cleared = player.index("s_play.writing = false;")
+        self.assertLess(tail, cleared)
+        self.assertEqual(player.count("s_play.writing = false;"), 1)
+        self.assertEqual(player.rindex("mg_lock();", 0, cleared), player.index("if (state == MG_PLAY_IDLE) {", tail) +
+                         len("if (state == MG_PLAY_IDLE) {\n            "))
+        self.assertLess(player.index("        if (held) {\n"), player.index("        if (fresh) {\n"))
+        self.assertNotIn("held && !fresh", player)
+        # DONE with no decoder gets finished, with its stream rechecked under the lock, before any decoder opens.
+        done = player.index("        if (fresh && state == MG_PLAY_DONE) {")
+        self.assertLess(done, player.index("        if (fresh) {"))
+        block = player[done:player.index("        if (fresh) {", done)]
+        self.assertIn("s_play.stream == stream && s_play.state == MG_PLAY_DONE", block)
+        self.assertIn("mg_proto_stream_finished(&s_proto);", block)
+        self.assertNotIn("dec = malloc(", block)
+        fresh = player[player.index("        if (fresh) {\n"):]
+        self.assertIn("spoke = false;", fresh[:fresh.index("dec = malloc(")])
+        self.assertEqual(player.count("spoke = true;"), 4)
+        for write in ("speaker(fifo, whole);\n            spoke = true;", "speaker(fifo, padded);\n                spoke = true;"):
+            self.assertIn(write, player)
+        self.assertIn("mg_play_active(p->cfg.play) || p->cfg.play->writing", (MG / "mg_proto.c").read_text())
 
     def test_update_fifo_survives_its_index_wrap(self) -> None:
         # The SMP glue's FIFO (mg_fifo.h): free-running uint32 byte counts on a 2,738-byte ring. Started just short

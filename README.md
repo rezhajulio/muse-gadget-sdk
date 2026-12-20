@@ -37,6 +37,7 @@ warranties, brownouts, or bankruptcies. Proceed at your own risk!
 | [**ESP32 Device SDK**](esp32) | Connect your ESP32 board to Muse through our open source SDK. Throw in a screen to show images, add audio in and out, or wire up other sensors. |
 | [**Linux Device SDK**](linux) | Turn that spare Raspberry Pi or Linux box into a Muse gadget. Hack in your own commands to let Muse handle sysadmin chores or your Home Assistant setup. |
 | [**Zephyr Device SDK**](zephyr) | A push-to-talk Bluetooth gadget for the Seeed XIAO nRF54L15 Sense: hold the button and talk to Muse, even offline. Built for that board; other Zephyr boards with a button and a microphone need a port. |
+| [**Beken Device SDK**](beken) | A Muse gadget on Beken's BK7258 AI Toy dev board: its two round screens are the avatar's eyes. Hold a key and talk to Muse over Bluetooth, have it take pictures, and give it its own Muse session over Wi-Fi. |
 | [**Muse Gadgets Test**](android/musegadgetstest) ([iPhone](ios/musegadgetstest)) | Stream your phone's camera, or a clip, to an ESP32 gadget's screen over Wi-Fi: H.264 or VP8 decoded on the board, 30 fps on the round 466 px boards. [`protocols/VIDEO.md`](protocols/VIDEO.md) explains how. |
 
 Before you flash or pair a gadget, get an
@@ -45,18 +46,19 @@ Before you flash or pair a gadget, get an
 token to pair.
 
 To install supported prebuilt ESP32 firmware without setting up ESP-IDF, use
-the [Muse Gadget Web Flasher](https://facebookincubator.github.io/muse-gadget-sdk/)
+the [Muse Gadget Web Flasher](https://meta.github.io/muse-gadget-sdk/)
 in Chrome or Edge on a desktop computer.
 
-ESP32 and Linux gadgets pair with the Muse app on iOS and Android, via
+ESP32, Beken and Linux gadgets pair with the Muse app on iOS and Android, via
 Settings > Devices. Turn on **Allow community devices** there first (under
 Developer mode), then look for devices prefixed with "MuseGadget".
 
-The Zephyr gadget, and ESP32 boards with musegadgets BLE audio turned on,
-talk to the Muse app over the BLE protocol in [`protocols/`](protocols).
+The Zephyr and Beken gadgets, and ESP32 boards with musegadgets BLE audio
+turned on, talk to the Muse app over the BLE protocol in [`protocols/`](protocols).
 [`xplat/`](xplat) holds C kept in one copy for the SDKs to share: the codecs
-and the device session library that the ESP32 and Zephyr SDKs build, and the
-Link setup and RNG libraries for gadget SDKs without their own.
+and the device session library that the ESP32, Zephyr and Beken SDKs build,
+Muse's `ble.*` commands that the ESP32 and Beken SDKs build, and the Link setup
+and RNG libraries for gadget SDKs without their own.
 Each SDK directory has a `README.md` to get started and an `AGENTS.md` for coding
 agents like [Muse Code](https://developer.meta.com/ai/lp/muse-code/).
 [`protocols/DEVICE.md`](protocols/DEVICE.md) says how a gadget describes itself
@@ -124,6 +126,7 @@ upstream licenses:
 | libwebp v1.6.0's WebP decoder, for the opt-in avatar sync (fetched at build time from a pinned archive, not vendored; see [`avatar_webp.cmake`](esp32/cmake/avatar_webp.cmake)) | [webmproject/libwebp](https://github.com/webmproject/libwebp) | BSD-3-Clause, Google's copyright, with Google's patent grant, see [`libwebp.txt`](esp32/licenses/libwebp.txt) |
 | libopus 1.6.1's CELT encoder and decoder, for the opt-in Opus over musegadgets BLE (fetched at build time from the release archive, checked against its SHA-256, not vendored; see [`opus_config.cmake`](esp32/components/libopus/opus_config.cmake)) | [xiph/opus](https://gitlab.xiph.org/xiph/opus), [opus-codec.org](https://opus-codec.org) | BSD-3-Clause, Xiph.Org and the other contributors' copyright, with the patent licenses its `COPYING` names, see [`libopus.txt`](esp32/licenses/libopus.txt) |
 | [`esp32/tests/vectors/esp_lvgl_adapter/pause_0.6.4.c`](esp32/tests/vectors/esp_lvgl_adapter/pause_0.6.4.c) | `esp_lv_adapter_pause()` from [espressif/esp_lvgl_adapter](https://components.espressif.com/components/espressif/esp_lvgl_adapter) 0.6.4, a test input for its pause fix | Apache-2.0, Espressif's copyright, as its header says |
+| [`esp32/tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c`](esp32/tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c) | `lvgl_touch_read()` from [espressif/esp_lvgl_adapter](https://components.espressif.com/components/espressif/esp_lvgl_adapter) 0.6.4, a test input for its interrupt-mode touch fix | Apache-2.0, Espressif's copyright, as its header says |
 | [`esp32/tests/vectors/h264/regress/`](esp32/tests/vectors/h264/regress) | tinyh264 regression corpus: frames of an x264 encode of [Big Buck Bunny](https://www.bigbuckbunny.org), (c) 2008 Blender Foundation | CC BY 3.0, credited in its [`README.md`](esp32/tests/vectors/h264/regress/README.md) |
 | [`esp32/tests/vectors/lvgl/transform_rows_9.6.0.c`](esp32/tests/vectors/lvgl/transform_rows_9.6.0.c) | LVGL 9.6.0's image-transform row walks, the fixture for `esp32/cmake/lvgl_transform_fix.cmake` | MIT, LVGL's copyright, kept in the file |
 | [`esp32/tests/vectors/lvgl/image_area_9.6.0.c`](esp32/tests/vectors/lvgl/image_area_9.6.0.c) | `lv_image_buf_get_transformed_area` from LVGL 9.6.0's `src/draw/lv_draw_image.c`, the fixture for `esp32/cmake/lvgl_transform_fix.cmake`'s image area fix | MIT, LVGL's copyright, kept in the file |
@@ -131,16 +134,32 @@ upstream licenses:
 | [`esp32/tests/vectors/lvgl/snapshot_9.6.0.c`](esp32/tests/vectors/lvgl/snapshot_9.6.0.c) | LVGL 9.6.0's `src/draw/snapshot/lv_snapshot.c`, a fixture for `esp32/cmake/lvgl_draw_buf_fix.cmake` | MIT, LVGL's copyright, kept in the file |
 | [`esp32/tests/vectors/lvgl/display_9.6.0.c`](esp32/tests/vectors/lvgl/display_9.6.0.c) | LVGL 9.6.0's `src/display/lv_display.c`, a fixture for `esp32/cmake/lvgl_draw_buf_fix.cmake` | MIT, LVGL's copyright, kept in the file |
 | [`zephyr/src/zephyr/smp.c`](zephyr/src/zephyr/smp.c) | [Zephyr](https://github.com/zephyrproject-rtos/zephyr) v4.4.2 `subsys/mgmt/mcumgr/transport/src/smp.c`, with three changes marked in the file | Apache-2.0, Runtime.io's and Nordic Semiconductor's copyright, in the file header |
-| [`xplat/libsbc`](xplat/libsbc) (built by `esp32/components/libsbc`; the ESP32 and Zephyr gadgets use it) | [google/libsbc](https://github.com/google/libsbc) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/libsbc/LICENSE) |
-| [`xplat/liblc3`](xplat/liblc3) (built by `esp32/components/liblc3`; the ESP32 and Zephyr gadgets use it) | [google/liblc3](https://github.com/google/liblc3) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/liblc3/LICENSE) |
-| [`xplat/lc3fx`](xplat/lc3fx) (built by `esp32/components/liblc3` for chips without an FPU; for the same BLE gadgets) | fixed-point port of [google/liblc3](https://github.com/google/liblc3) (the Muse Gadgets copy, see `VENDORED.md`) | Apache-2.0, a derivative of liblc3, see [`LICENSE`](xplat/lc3fx/LICENSE) |
+| [`xplat/libsbc`](xplat/libsbc) (built by `esp32/components/libsbc`, `zephyr/cmake/mg_common.cmake` and `beken/components/mg_codecs`; used by the ESP32, Zephyr and Beken gadgets) | [google/libsbc](https://github.com/google/libsbc) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/libsbc/LICENSE) |
+| [`xplat/liblc3`](xplat/liblc3) (built by `esp32/components/liblc3` and `zephyr/cmake/mg_common.cmake`; used by the ESP32 and Zephyr gadgets; the Beken gadget neither builds nor includes it: it uses `xplat/lc3fx`) | [google/liblc3](https://github.com/google/liblc3) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/liblc3/LICENSE) |
+| [`xplat/lc3fx`](xplat/lc3fx) (built by `esp32/components/liblc3` for chips without an FPU and by `beken/components/mg_codecs`; used by the ESP32 gadgets on those chips and the Beken gadget) | fixed-point port of [google/liblc3](https://github.com/google/liblc3) (the Muse Gadgets copy, see `VENDORED.md`) | Apache-2.0, a derivative of liblc3, see [`LICENSE`](xplat/lc3fx/LICENSE) |
 | [`android/lc3-kotlin`](android/lc3-kotlin) | Kotlin translation of [google/liblc3](https://github.com/google/liblc3) v1.1.3+5 (8e1e722c) | Apache-2.0, a derivative of liblc3 (Google's copyright), see [`LICENSE`](android/lc3-kotlin/LICENSE) and [`NOTICE`](android/lc3-kotlin/NOTICE) |
 | Gradle wrapper in [`android/lc3-kotlin`](android/lc3-kotlin) (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`) | [Gradle](https://github.com/gradle/gradle) 8.13; `gradle-wrapper.jar` SHA-256 `81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f`, Gradle's published checksum, and the wrapper checks the distribution's (`distributionSha256Sum`) | Apache-2.0, the Gradle authors' copyright, in the script headers |
+| [`beken/components/aitoy_ui/ait_font.c`](beken/components/aitoy_ui/ait_font.c) | [Montserrat](https://github.com/JulietaUla/Montserrat) 6.002 Medium and SemiBold, subsets for the AI Toy's eyes, and [Material Icons](https://github.com/google/material-design-icons) `bluetooth`, `volume_off`, `bolt`, `link`, `check` and `power_settings_new`, generated by [`beken/tools/gen_ait_glyphs.py`](beken/tools/gen_ait_glyphs.py), which names each input file and its SHA-256 | Montserrat: SIL Open Font License 1.1, see [`montserrat-ofl.txt`](esp32/licenses/montserrat-ofl.txt); Material Icons: Apache-2.0 |
+| [`beken/components/mg_wifi/mg_wifi_ca.c`](beken/components/mg_wifi/mg_wifi_ca.c) | 32 root certificates from [Mozilla's CA certificate store](https://wiki.mozilla.org/CA), generated by [`beken/tools/gen_ca_bundle.py`](beken/tools/gen_ca_bundle.py) | MPL-2.0 |
+| [`beken/components/aitoy_ui/ait_cam_icon.c`](beken/components/aitoy_ui/ait_cam_icon.c) | [Material Icons](https://github.com/google/material-design-icons) `photo_camera`, generated by [`beken/tools/gen_ait_glyphs.py`](beken/tools/gen_ait_glyphs.py) | Apache-2.0 |
 | [`xplat/mg_link_setup/third_party/micro-ecc`](xplat/mg_link_setup/third_party/micro-ecc) | [kmackay/micro-ecc](https://github.com/kmackay/micro-ecc) at `541b3a78`, P-256 files only (see its README) | BSD-2-Clause, Kenneth MacKay's copyright, see [`LICENSE.txt`](xplat/mg_link_setup/third_party/micro-ecc/LICENSE.txt) |
 
 Dependencies fetched at build time are under their own licenses: ESP-IDF
-components (into `esp32/managed_components/`), and the simulator's LVGL and
-SDL (listed in [`esp32/simulator/THIRD_PARTY.md`](esp32/simulator/THIRD_PARTY.md)).
+components (into `esp32/managed_components/`), the simulator's LVGL and
+SDL (listed in [`esp32/simulator/THIRD_PARTY.md`](esp32/simulator/THIRD_PARTY.md)),
+and Beken's Armino SDK, AI solution and xPack Arm toolchain for the Beken SDK
+([`beken/tools/fetch_sdk.sh`](beken/tools/fetch_sdk.sh): the SDK and solution are
+Apache-2.0 and include Beken's Wi-Fi, Bluetooth and PHY libraries as binaries;
+the script applies four fixes of ours: to the SDK's USB device port, CherryUSB's
+MUSB port (Apache-2.0, under its own copyright),
+[`beken/tools/sdk_usb_ep0.patch`](beken/tools/sdk_usb_ep0.patch); to its
+camera driver, Beken's `bk_dvp.c` (Apache-2.0),
+[`beken/tools/sdk_camera_close.patch`](beken/tools/sdk_camera_close.patch); and
+to its Wi-Fi station, Beken's `wifi_v2.c` (Apache-2.0) and its wpa_supplicant's
+`config_none.c` (BSD, under its own copyright),
+[`beken/tools/sdk_wifi_sae_only.patch`](beken/tools/sdk_wifi_sae_only.patch); and
+to its lwIP's `icmp.c` (BSD, under its own copyright),
+[`beken/tools/sdk_lwip_icmp_quote.patch`](beken/tools/sdk_lwip_icmp_quote.patch)).
 
 The Apache License does not cover the [Jollybot avatar](esp32/avatar).
 

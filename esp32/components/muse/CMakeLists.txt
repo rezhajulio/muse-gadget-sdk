@@ -319,6 +319,8 @@ if(CONFIG_MUSE_ENABLED)
         if(CONFIG_MUSE_P4_CSI_CAMERA)
             list(APPEND srcs "boards/p4_csi_camera.c")
         endif()
+    elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_LCD43)
+        list(APPEND srcs "boards/board_waveshare_p4_lcd43.c")
     elseif(CONFIG_MUSE_BOARD_DEOTALAND_ROROLEE)
         list(APPEND srcs "boards/board_deotaland_rorolee.c")
     elseif(CONFIG_MUSE_BOARD_VIEWE_SMARTRING_PLUS)
@@ -491,6 +493,11 @@ elseif(CONFIG_MUSE_ENABLED)
     include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
     # And sizes a draw buffer in 32 bits (cmake/lvgl_draw_buf_fix.cmake).
     include("${COMPONENT_DIR}/../../cmake/lvgl_draw_buf_fix.cmake")
+    # esp_lvgl_adapter 0.6.4's pause handshake and interrupt-mode touch read
+    # (cmake/esp_lvgl_adapter_fix.cmake). Here rather than in the application's
+    # CMakeLists.txt, so a product that builds these components through
+    # cmake/project.cmake (docs/product-integration.md) gets both fixes too.
+    include("${COMPONENT_DIR}/../../cmake/esp_lvgl_adapter_fix.cmake")
     # esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public
     # headers from src/, which LVGL 9.6 deprecates with a #warning: keep that
     # a warning in the adapter, not an error. Here rather than in the
