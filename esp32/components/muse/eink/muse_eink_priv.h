@@ -82,6 +82,9 @@ void settings_scroll(int dy);       /* a vertical swipe of dy px */
 void request_draw(void);
 /* Fence old-page touches until the replacement page is presented. */
 void navigation_changed(void);
+/* Next present is a full (clean) refresh: page transitions and layout
+ * shifts ghost badly under fast windowed refreshes. */
+void request_clean_refresh(void);
 void request_face(void);
 
 }  // namespace muse_eink

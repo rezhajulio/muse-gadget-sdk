@@ -50,6 +50,7 @@ static bool s_settings = true, draw_requested;
 static std::atomic<bool> s_image_shown;
 static std::atomic<uint32_t> s_navigation_epoch{}, s_presented_epoch{};
 static void request_draw() { draw_requested = true; }
+static void request_clean_refresh() {}
 #include "navigation_types.inc"
 #include "navigation_epoch.inc"
 static std::deque<TouchEvent> events;

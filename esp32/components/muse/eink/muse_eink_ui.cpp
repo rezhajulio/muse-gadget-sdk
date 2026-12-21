@@ -886,6 +886,11 @@ void request_draw(void)
     if (s_task) xTaskNotifyGive(s_task);
 }
 
+void request_clean_refresh(void)
+{
+    s_need_clean = true;
+}
+
 void request_face(void)
 {
     s_want_face = true;

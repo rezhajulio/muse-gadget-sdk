@@ -424,6 +424,7 @@ static void show(Page p)
     if (p == s_page) return;
     if (s_page == SWITCHFW && p != SWITCHFW) muse_dualboot_ota_screen_exit();
     navigation_changed();
+    request_clean_refresh();   /* a new page over the old one ghosts otherwise */
     s_page = p;
     s_scroll = 0;
     s_changed = true;
@@ -514,6 +515,7 @@ void settings_scroll(int dy)
     to = to < 0 ? 0 : to;
     if (to != s_scroll) {
         navigation_changed();
+        request_clean_refresh();   /* rows at new offsets ghost over the old */
         s_scroll = to;
         s_changed = true;
     }
@@ -1063,7 +1065,12 @@ bool settings_tick(void)
             s_apply_armed_us = 0;
         if (s_switch_armed_us && esp_timer_get_time() - s_switch_armed_us >= 5000000)
             s_switch_armed_us = 0;
-        if (layout) navigation_changed();
+        if (layout) {
+            navigation_changed();
+            /* SD-check state/layout shifts move every row below the note:
+             * fast windowed refreshes leave the old positions ghosted. */
+            request_clean_refresh();
+        }
         break;
     }
     default: break;
