@@ -23,6 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CORE = ROOT / "components/muse_restart/include/muse_dualboot_ota_core.h"
 WRITER = ROOT / "components/muse/muse_dualboot_ota.c"
 BOARD = ROOT / "components/muse/boards/board_reterminal_sticky.c"
+EINK_UI = ROOT / "components/muse/eink/muse_eink_ui.cpp"
 MANIFEST_TOOL = ROOT / "tools/make_dualboot_manifest.py"
 
 HARNESS = r"""
@@ -175,6 +176,56 @@ class DataSafetySourceTest(unittest.TestCase):
         # Screen-enter is the only checker entry point.
         self.assertEqual(self.writer.count("xTaskCreate(check_worker"), 1)
         self.assertIn("muse_dualboot_ota_screen_enter", self.writer)
+
+
+class SdCheckCannotWedgeUiTest(unittest.TestCase):
+    """21 Dec hardware: Switch screen stuck on 'Checking SD card...',
+    back dead. Display pause must suppress presents only, never park
+    the UI task that handles touch/back; the check has a watchdog;
+    SD locks and card commands are bounded."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.writer = WRITER.read_text()
+        cls.board = BOARD.read_text()
+        cls.ui = EINK_UI.read_text()
+
+    def test_pause_does_not_park_ui_task(self):
+        # No indefinite wait in ui_task itself (touch_task may block).
+        ui_task = self.ui.split("static void ui_task", 1)[1].split("\nstatic void layout", 1)[0]
+        self.assertNotIn("ulTaskNotifyTake(pdTRUE, portMAX_DELAY)", ui_task)
+        self.assertIn("s_paused ? pdMS_TO_TICKS(100)", self.ui)
+        # Present is suppressed while paused, touch handling is not.
+        self.assertIn("redraw && !s_paused", self.ui)
+        self.assertIn("handle_touch();", self.ui)
+
+    def test_pause_ack_drained_and_bounded(self):
+        self.assertIn("xSemaphoreTake(s_pause_ack, 0)", self.ui)  # stale ack drain
+        self.assertIn("xSemaphoreTake(s_pause_ack, pdMS_TO_TICKS(5000))", self.ui)
+        self.assertIn("xTaskGetCurrentTaskHandle() != s_task", self.ui)
+
+    def test_check_watchdog(self):
+        self.assertIn("check_watchdog", self.writer)
+        self.assertIn("CHECK_TIMEOUT_US", self.writer)
+        self.assertIn("SD check timed out", self.writer)
+        # Timed-out check does not block switching away.
+        self.assertIn("s_check_timed_out == s_check_gen", self.writer)
+
+    def test_sd_locks_and_commands_bounded(self):
+        self.assertNotIn("xSemaphoreTake(s_sd_lock, portMAX_DELAY)", self.board)
+        self.assertIn("host.command_timeout_ms = 2000", self.board)
+        # Panel deselected before probing the card on the shared bus.
+        self.assertIn("gpio_set_level(GPIO_NUM_15, 1)", self.board)
+
+    def test_mount_failure_surfaces_and_retries(self):
+        # Hardware log 21 Dec: cmd=5 SDIO probe answered R1, mount then
+        # failed ESP_FAIL and the UI wedged. No SDIO probe for a memory
+        # card, one rail power-cycle retry, real error on screen.
+        overlay = (ROOT / "devices/sdkconfig.reterminal-sticky-dualboot").read_text()
+        self.assertIn("CONFIG_SD_ENABLE_SDIO_SUPPORT=n", overlay)
+        self.assertIn("power-cycling rail and retrying", self.board)
+        self.assertIn("SD mount failed (%s)", self.writer)
+        self.assertNotIn("No SD card. Insert", self.writer)
 
 
 if __name__ == "__main__":

@@ -102,7 +102,8 @@ static EInkDisplay s_display(0, 0, 0, 0, 0, 0);   /* pins come from FreeInk's bo
 static freeink::ui::DisplayTarget *s_target;
 static TaskHandle_t s_task, s_touch_task;
 static std::atomic<bool> s_ready{}, s_paused{}, s_dark{}, s_draw_now{}, s_want_face{};
-static SemaphoreHandle_t s_pause_ack;   /* ui_task: paused, panel bus is free */
+static SemaphoreHandle_t s_pause_ack;   /* ui_task: present suppressed, panel bus is free */
+static std::atomic<bool> s_pause_acked{};   /* ack already given for this pause */
 static std::atomic<bool> s_face_active{true}, s_image_shown{};
 static int s_fast_count;
 static std::atomic<bool> s_need_clean{true};
@@ -1041,14 +1042,15 @@ static void ui_task(void *arg)
         TickType_t now_ticks = xTaskGetTickCount();
         TickType_t wait = (TickType_t)(next_frame - now_ticks) <= frame ? next_frame - now_ticks : 0;
         /* Asleep, a button wakes Muse without telling this task: look again
-         * every 200 ms. Paused, display_pause(false) notifies. */
-        ulTaskNotifyTake(pdTRUE, s_paused ? portMAX_DELAY : s_dark ? pdMS_TO_TICKS(200) : wait);
-        if (s_paused) {
-            /* Acknowledge once, then sleep until unpaused: whoever paused
-             * (the SD worker, sharing the panel SPI bus) may proceed. */
+         * every 200 ms. Paused (SD work on the shared panel SPI bus) only
+         * suppresses presenting below: touch, back and settings ticks keep
+         * running, so a slow or hung SD check can never wedge the UI --
+         * the user can always back out while it runs. */
+        ulTaskNotifyTake(pdTRUE, s_paused ? pdMS_TO_TICKS(100) : s_dark ? pdMS_TO_TICKS(200) : wait);
+        if (s_paused && !s_pause_acked.exchange(true)) {
+            /* Not mid-present (presenting happens only in this loop, and
+             * is skipped while paused): whoever paused may use the bus. */
             if (s_pause_ack) xSemaphoreGive(s_pause_ack);
-            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-            continue;
         }
         float now = (float)esp_timer_get_time() / 1e6f;
 
@@ -1058,7 +1060,7 @@ static void ui_task(void *arg)
             s_dark = true;
             muse_link_prompt_hidden();   /* a setup prompt on a sleeping screen isn't on show: it arms again once awake */
             s_need_clean = true;
-            draw(InputSnapshot{});
+            if (!s_paused) draw(InputSnapshot{});   /* else the resume redraw covers it */
             continue;
         }
         if (!asleep && s_dark) {
@@ -1118,11 +1120,15 @@ static void ui_task(void *arg)
                 redraw = true;
             }
         }
-        bool presented = redraw;
-        if (redraw) {
+        /* Paused: state/touch above already ran; only the panel present
+         * waits. Re-check s_paused here, not just at the loop top: a pause
+         * that landed mid-iteration must still keep SD and panel traffic
+         * apart, and its ack goes out at the next loop top. */
+        bool presented = redraw && !s_paused;
+        if (redraw && !s_paused) {
             s_drawn = s_face;
             draw(InputSnapshot{});
-        } else if (!s_image_shown && s_board_rendering && s_board_rendering->present &&
+        } else if (!s_paused && !s_image_shown && s_board_rendering && s_board_rendering->present &&
                    s_board_rendering->pending && s_board_rendering->pending()) {
             s_board_rendering->present(false, whole_refresh_hides_prompt);
             presented = true;
@@ -1243,15 +1249,31 @@ extern "C" esp_err_t muse_ui_start(void)
 
 extern "C" void muse_eink_display_pause(bool pause)
 {
+    if (pause) {
+        /* Drain any stale ack first: one left over from a pause that
+         * timed out must not let this caller onto the bus while a panel
+         * refresh is still in flight. */
+        if (s_pause_ack) xSemaphoreTake(s_pause_ack, 0);
+        s_pause_acked = false;
+    }
     bool was_paused = s_paused.exchange(pause);
     if (pause && !was_paused) {
         /* Wait until ui_task has finished any in-flight present and is
-         * parked: the caller (SD on the shared panel SPI bus) must not
-         * run concurrently with a panel refresh. Bounded so a wedged
-         * UI cannot hang the caller forever. Never call from ui_task. */
-        if (s_task) xTaskNotifyGive(s_task);
-        if (s_pause_ack) xSemaphoreTake(s_pause_ack, pdMS_TO_TICKS(10000));
-    } else if (was_paused) {
+         * suppressing new ones: the caller (SD on the shared panel SPI
+         * bus) must not run concurrently with a panel refresh. Touch and
+         * navigation keep working meanwhile. Bounded, and logged, so a
+         * wedged UI cannot hang the caller forever. From ui_task itself
+         * there is nothing to wait for: presenting happens only there,
+         * so the caller is already serialized with the panel. */
+        if (s_task && xTaskGetCurrentTaskHandle() != s_task) {
+            int64_t t = esp_timer_get_time();
+            xTaskNotifyGive(s_task);
+            bool acked = s_pause_ack && xSemaphoreTake(s_pause_ack, pdMS_TO_TICKS(5000)) == pdTRUE;
+            ESP_LOGI(TAG, "display pause %s in %d ms", acked ? "acked" : "TIMED OUT (proceeding)",
+                     (int)((esp_timer_get_time() - t) / 1000));
+        }
+    } else if (!pause && was_paused) {
+        s_pause_acked = false;
         if (s_task) xTaskNotifyGive(s_task);
         if (s_touch_task) xTaskNotifyGive(s_touch_task);
         request_clean_refresh();

@@ -36,3 +36,8 @@ CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 # a staged CrossPlay update, and on confirmation writes app0 under the
 # staged-update guard. Unmounted (rail off) on exit; FAT never formats.
 CONFIG_MUSE_STICKY_SD=y
+# The card is a memory card on SPI, never SDIO. IDF's default SDIO probe
+# (CMD52 reset + CMD5 IO_SEND_OP_COND) runs before the memory-card init
+# and the mount then failed on hardware 2026-12-21 (cmd=5 R1 command not
+# supported, then ESP_FAIL). Skip the SDIO steps entirely.
+CONFIG_SD_ENABLE_SDIO_SUPPORT=n

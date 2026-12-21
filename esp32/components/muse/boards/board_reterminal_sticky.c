@@ -257,20 +257,43 @@ static int touch_read(int16_t *x, int16_t *y)
 static esp_err_t sd_mount(void)
 {
     if (!s_sd_lock) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    /* Bounded: a mount already in progress in another task must not
+     * wedge this caller (the UI backs out through here) forever. */
+    if (xSemaphoreTake(s_sd_lock, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        ESP_LOGW(TAG, "SD mount: lock busy >5 s, giving up");
+        return ESP_ERR_TIMEOUT;
+    }
     if (s_card) {
         s_sd_refs++;
         xSemaphoreGive(s_sd_lock);
         return ESP_OK;
     }
-    gpio_set_level(GPIO_NUM_8, 1);    /* CS idle high before power */
+    int64_t t = esp_timer_get_time();
+    gpio_set_level(GPIO_NUM_15, 1);   /* panel CS deselected on the shared bus */
+    gpio_set_level(GPIO_NUM_8, 1);    /* SD CS idle high before power */
     gpio_set_level(GPIO_NUM_10, 1);   /* SD rail on */
-    vTaskDelay(pdMS_TO_TICKS(50));
+    vTaskDelay(pdMS_TO_TICKS(100));
+    int detect = gpio_get_level(GPIO_NUM_11);   /* card detect, active low */
+    ESP_LOGI(TAG, "SD mount: rail on, card-detect=%d, probing...", detect);
     esp_err_t err = ESP_ERR_NOT_FOUND;
-    if (!gpio_get_level(GPIO_NUM_11)) {   /* card detect, active low */
+    /* Two attempts with a rail power-cycle between: the card may arrive
+     * in whatever state the other firmware left it (SPI mode, rail held
+     * off through sleep), and a first failed probe must not be final. */
+    for (int attempt = 0; attempt < 2 && !detect && err != ESP_OK; attempt++) {
+        if (attempt) {
+            ESP_LOGW(TAG, "SD mount attempt 1 failed (%s); power-cycling rail and retrying",
+                     esp_err_to_name(err));
+            gpio_set_level(GPIO_NUM_10, 0);
+            vTaskDelay(pdMS_TO_TICKS(150));
+            gpio_set_level(GPIO_NUM_15, 1);
+            gpio_set_level(GPIO_NUM_8, 1);
+            gpio_set_level(GPIO_NUM_10, 1);
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
         sdmmc_host_t host = SDSPI_HOST_DEFAULT();
         host.slot = SPI2_HOST;
         host.max_freq_khz = 10000;   /* shared panel bus: vendor-conservative clock */
+        host.command_timeout_ms = 2000;   /* every card command bounded */
         sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
         slot.host_id = SPI2_HOST;
         slot.gpio_cs = GPIO_NUM_8;
@@ -282,11 +305,13 @@ static esp_err_t sd_mount(void)
     }
     if (err == ESP_OK) {
         s_sd_refs = 1;
-        ESP_LOGI(TAG, "SD card mounted at /sdcard (on demand)");
+        ESP_LOGI(TAG, "SD card mounted at /sdcard in %d ms (on demand)",
+                 (int)((esp_timer_get_time() - t) / 1000));
     } else {
         s_card = NULL;
         gpio_set_level(GPIO_NUM_10, 0);
-        ESP_LOGW(TAG, "SD mount: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "SD mount failed after %d ms: %s",
+                 (int)((esp_timer_get_time() - t) / 1000), esp_err_to_name(err));
     }
     xSemaphoreGive(s_sd_lock);
     return err;
@@ -295,7 +320,13 @@ static esp_err_t sd_mount(void)
 static void sd_unmount(void)
 {
     if (!s_sd_lock) return;
-    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    /* Bounded for the same reason as sd_mount: called from the UI task
+     * on back-out. On timeout the reference leaks (card stays mounted,
+     * rail on) rather than the UI wedging; the next mount reuses it. */
+    if (xSemaphoreTake(s_sd_lock, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        ESP_LOGW(TAG, "SD unmount: lock busy >3 s, keeping mount");
+        return;
+    }
     if (s_sd_refs > 0) s_sd_refs--;
     if (s_sd_refs == 0 && s_card) {
         esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
@@ -416,8 +447,7 @@ static esp_err_t power_off(void)
 {
     if (gpio_get_level(GPIO_NUM_9)) return ESP_ERR_NOT_SUPPORTED;
 #if CONFIG_MUSE_STICKY_SD
-    if (s_sd_lock) {
-        xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    if (s_sd_lock && xSemaphoreTake(s_sd_lock, pdMS_TO_TICKS(3000)) == pdTRUE) {
         if (s_card) {
             esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
             s_card = NULL;

@@ -30,6 +30,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -76,6 +77,8 @@ static SemaphoreHandle_t s_lock;
 static bool s_screen_open;
 static bool s_screen_ref;   /* screen's SD mount reference is held */
 static bool s_worker;       /* check or apply worker running */
+static uint32_t s_check_gen;        /* increments per screen-enter check */
+static uint32_t s_check_timed_out;  /* generation the watchdog gave up on */
 
 static void lock(void)
 {
@@ -113,7 +116,11 @@ void muse_dualboot_ota_status(muse_dbota_status_t *out)
 bool muse_dualboot_ota_busy(void)
 {
     lock();
-    bool busy = s_worker;
+    /* A timed-out check no longer blocks switching away: it writes
+     * nothing, and leaving is the user's escape hatch. An apply in
+     * progress (state BUSY) always blocks. */
+    bool busy = s_worker && !(s_check_timed_out == s_check_gen &&
+                              s_status.state == MUSE_DBOTA_UNAVAILABLE);
     unlock();
     return busy;
 }
@@ -367,15 +374,51 @@ static bool classify(const manifest_t *m, const esp_partition_t *foreign,
 
 /* ─── Check (screen enter) ──────────────────────────────────────────────── */
 
-static void check_worker(void *arg)
+/* The check must never wedge the screen: if SD mount/read has not
+ * finished in 20 s, say so, resume the display, and let the worker
+ * finish (or hang) in the background without overwriting the status.
+ * The staged update is untouched either way; backing out and
+ * re-entering retries. Touch/back stay live throughout (display pause
+ * only suppresses panel presents). */
+#define CHECK_TIMEOUT_US (20 * 1000000)
+static void check_watchdog(void *arg)
 {
     (void)arg;
+    lock();
+    uint32_t gen = s_check_gen;
+    bool stale = s_worker && s_check_timed_out != gen && s_status.state == MUSE_DBOTA_CHECKING;
+    if (stale) s_check_timed_out = gen;
+    unlock();
+    if (!stale) return;
+    ESP_LOGW(TAG, "SD check gen %lu timed out after 20 s; resuming display, "
+                  "staged update untouched", (unsigned long)gen);
+    set_status(MUSE_DBOTA_UNAVAILABLE,
+               "SD check timed out. Staged update untouched; back out and reopen "
+               "to retry, or switch firmware / restart if it persists.");
+    display_resume();
+}
+
+static void check_worker(void *arg)
+{
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
+    int64_t t0 = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(400));   /* let "Checking..." draw first */
+    ESP_LOGI(TAG, "SD check gen %lu: pausing display", (unsigned long)gen);
     display_pause_for_sd();
-    bool mounted = muse_board->sd_mount && muse_board->sd_mount() == ESP_OK;
+    ESP_LOGI(TAG, "SD check gen %lu: mounting SD", (unsigned long)gen);
+    esp_err_t mount_err = muse_board->sd_mount ? muse_board->sd_mount() : ESP_ERR_NOT_SUPPORTED;
+    bool mounted = mount_err == ESP_OK;
+    ESP_LOGI(TAG, "SD check gen %lu: mount %s at %d ms", (unsigned long)gen,
+             mounted ? "ok" : esp_err_to_name(mount_err),
+             (int)((esp_timer_get_time() - t0) / 1000));
     if (!mounted) {
-        set_status(MUSE_DBOTA_UNAVAILABLE,
-                   "No SD card. Insert the card with the staged update, then reopen this screen.");
+        /* Surface the real failure, not "no card": the card answered on
+         * hardware (R1 to the SDIO probe) and the mount still failed. */
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "SD mount failed (%s). Staged update untouched; back out and "
+                 "reopen to retry.", esp_err_to_name(mount_err));
+        set_status(MUSE_DBOTA_UNAVAILABLE, msg);
     } else {
         manifest_t m;
         char slot_project[32] = "";
@@ -420,6 +463,8 @@ static void check_worker(void *arg)
     lock();
     s_worker = false;
     unlock();
+    ESP_LOGI(TAG, "SD check gen %lu done in %d ms, state %d", (unsigned long)gen,
+             (int)((esp_timer_get_time() - t0) / 1000), (int)s_status.state);
     vTaskDelete(NULL);
 }
 
@@ -432,13 +477,31 @@ void muse_dualboot_ota_screen_enter(void)
     }
     s_screen_open = true;
     bool spawn = !s_worker;
-    if (spawn) s_worker = true;
+    uint32_t gen = s_check_gen;
+    if (spawn) {
+        s_worker = true;
+        gen = ++s_check_gen;
+    }
     unlock();
     ESP_LOGI(TAG, "update screen: Muse %s built %s; checking SD for a staged update",
              muse_build_commit(), muse_build_date());
     if (spawn) {
         set_status(MUSE_DBOTA_CHECKING, "Checking SD card for a staged update...");
-        if (xTaskCreate(check_worker, "dbota_check", 12288, NULL, 4, NULL) != pdPASS) {
+        static esp_timer_handle_t watchdog;
+        if (!watchdog) {
+            const esp_timer_create_args_t wargs = {
+                .callback = check_watchdog,
+                .name = "dbota_wdog",
+            };
+            esp_timer_create(&wargs, &watchdog);
+        }
+        if (watchdog) {
+            /* The callback reads the generation from s_check_gen state,
+             * not its arg, so one reused timer serves every check. */
+            esp_timer_stop(watchdog);
+            esp_timer_start_once(watchdog, CHECK_TIMEOUT_US);
+        }
+        if (xTaskCreate(check_worker, "dbota_check", 12288, (void *)(uintptr_t)gen, 4, NULL) != pdPASS) {
             lock();
             s_worker = false;
             unlock();
@@ -501,10 +564,16 @@ static void apply_worker(void *arg)
 {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(600));   /* let the busy note draw first */
+    ESP_LOGI(TAG, "apply: pausing display, mounting SD");
     display_pause_for_sd();
-    bool mounted = muse_board->sd_mount && muse_board->sd_mount() == ESP_OK;
+    esp_err_t mount_err = muse_board->sd_mount ? muse_board->sd_mount() : ESP_ERR_NOT_SUPPORTED;
+    bool mounted = mount_err == ESP_OK;
+    ESP_LOGI(TAG, "apply: mount %s", mounted ? "ok" : esp_err_to_name(mount_err));
     if (!mounted) {
-        set_status(MUSE_DBOTA_UNAVAILABLE, "SD card unavailable; nothing was erased.");
+        char msg[160];
+        snprintf(msg, sizeof(msg), "SD mount failed (%s); nothing was erased.",
+                 esp_err_to_name(mount_err));
+        set_status(MUSE_DBOTA_UNAVAILABLE, msg);
         goto done;
     }
     {
