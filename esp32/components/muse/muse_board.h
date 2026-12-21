@@ -274,6 +274,12 @@ typedef struct {
     esp_err_t (*motion_read)(muse_motion_sample_t *out);
 #endif
     esp_err_t (*read_power)(muse_power_t *out);
+    /* On-demand microSD at /sdcard (the Sticky dual-boot update screen):
+     * sd_mount powers the rail and mounts FAT, never formatting;
+     * sd_unmount releases one mount reference and unmounts + powers the
+     * rail down at zero. Normal operation never mounts. NULL: no card. */
+    esp_err_t (*sd_mount)(void);
+    void (*sd_unmount)(void);
     /* What "charged" is for Display > Sleep when charged
      * (muse_charged.h): MUSE_CHARGED_DONE where read_power fills charge_done
      * from the charger's done or termination status, MUSE_CHARGED_PERCENT

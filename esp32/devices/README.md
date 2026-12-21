@@ -385,9 +385,11 @@ Settings and confirms pairing too. Up/Down only wake the screen. There is no
 speaker: replies are text on screen. Text uses the LVGL UI's fonts, drawn from
 their TTFs, and, when turned on, Muse's CJK caption font for Chinese, Japanese
 and Korean ([CJK captions](#cjk-captions)).
-The microSD slot is off by default (`CONFIG_MUSE_STICKY_SD`):
-turned on, an inserted card is mounted at `/sdcard` without formatting, though
-nothing reads it yet. The SHT40 on
+The microSD slot is off by default (`CONFIG_MUSE_STICKY_SD`): the dual-boot
+overlay turns it on, and the card is then mounted at `/sdcard` on demand only
+from Settings > Switch firmware (never formatting it), to check for and apply
+a staged CrossPlay update from `.dualboot-ota/`; it is unmounted, rail off,
+on leaving that screen. The SHT40 on
 I2C1 answers `sensors.read` with an uncalibrated 0 °C temperature offset.
 The profile uses 16 MB of the physical 32 MB flash. Muse's battery sleep and
 Wi-Fi nap are enabled, but the touch and SD rails remain powered: standby

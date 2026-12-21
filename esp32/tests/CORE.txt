@@ -32,6 +32,7 @@ test_ws_mask
 # Updates over BLE (SMP) and Link, and what may write flash
 test_mg_smp
 test_link_ota
+test_dualboot_ota
 test_flash_safety
 test_signing_key
 test_mg_att_confirm

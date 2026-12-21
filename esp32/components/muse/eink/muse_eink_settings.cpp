@@ -37,6 +37,7 @@
 extern "C" {
 #include "muse_audio.h"
 #include "muse_dualboot.h"
+#include "muse_dualboot_ota.h"
 #include "muse_battery.h"
 #include "muse_ble.h"
 #include "muse_board.h"
@@ -108,6 +109,7 @@ enum : ActionId {
     ACT_PROXY_FIELD,
     ACT_PROXY_SAVE,
     ACT_SWITCH_FW,
+    ACT_APPLY_UPDATE,
     ACT_LAST,
 };
 
@@ -359,6 +361,9 @@ static char s_link_status[128], s_link_reset_lbl[24] = "Reset pairing", s_muse_s
 static char s_muse_host[MUSE_HOST_MAX + 1], s_muse_vm[MUSE_VM_MAX + 1], s_muse_token[16], s_muse_sdk[24];
 static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us, s_token_bad_us;
 static int64_t s_switch_armed_us;
+static int64_t s_apply_armed_us;
+static char s_update_status[192];
+static muse_dbota_state_t s_update_state = MUSE_DBOTA_NONE;
 
 /* Bluetooth. */
 static char s_ble_status[96];
@@ -417,6 +422,7 @@ static const char *sleep_name(int secs)
 static void show(Page p)
 {
     if (p == s_page) return;
+    if (s_page == SWITCHFW && p != SWITCHFW) muse_dualboot_ota_screen_exit();
     navigation_changed();
     s_page = p;
     s_scroll = 0;
@@ -432,6 +438,10 @@ static void show(Page p)
         s_batt_shown_us = 0;
     } else if (p == SWITCHFW) {
         s_switch_armed_us = 0;
+        s_apply_armed_us = 0;
+        /* On-demand SD: mounted only while this screen is open, checked
+         * for a staged neighbour update. Manual only, never at boot. */
+        muse_dualboot_ota_screen_enter();
     }
     settings_tick();   /* fill it in now, not at the next tick */
 }
@@ -688,11 +698,23 @@ static void on_action(const ActionEvent &e, void *)
         break;
     case ACT_SWITCH_FW:
         /* Dual boot: restart into the other slot's firmware. Two taps
-         * within a few seconds, like the reset row. */
+         * within a few seconds, like the reset row. Never mid-write. */
+        if (muse_dualboot_ota_busy()) break;
         if (s_switch_armed_us && now - s_switch_armed_us < 5000000) {
-            muse_dualboot_switch();
+            muse_dualboot_ota_screen_exit();   /* unmount SD cleanly first */
+            if (muse_dualboot_switch() != ESP_OK) muse_dualboot_ota_screen_enter();
         } else {
             s_switch_armed_us = now;
+        }
+        break;
+    case ACT_APPLY_UPDATE:
+        /* Staged neighbour update: confirm here (the writer side), then
+         * verify + write app0 in the worker. Two taps, like switch. */
+        if (s_apply_armed_us && now - s_apply_armed_us < 5000000) {
+            s_apply_armed_us = 0;
+            muse_dualboot_ota_apply();
+        } else {
+            s_apply_armed_us = now;
         }
         break;
     case ACT_TEXT_SHOW: s_text_reveal = !s_text_reveal; break;
@@ -1026,6 +1048,24 @@ bool settings_tick(void)
     case SOUND: tick_sound(); break;
     case SLEEP: tick_sleep(); break;
     case BATTERY: tick_battery(); break;
+    case SWITCHFW: {
+        muse_dbota_status_t u;
+        muse_dualboot_ota_status(&u);
+        char buf[192];
+        if (u.state == MUSE_DBOTA_BUSY)
+            snprintf(buf, sizeof(buf), "%s (%d%%)", u.message, u.progress_pct);
+        else
+            strlcpy(buf, u.message, sizeof(buf));
+        bool layout = u.state != s_update_state;
+        s_update_state = u.state;
+        layout |= SET_NOTE(s_update_status, buf);
+        if (s_apply_armed_us && esp_timer_get_time() - s_apply_armed_us >= 5000000)
+            s_apply_armed_us = 0;
+        if (s_switch_armed_us && esp_timer_get_time() - s_switch_armed_us >= 5000000)
+            s_switch_armed_us = 0;
+        if (layout) navigation_changed();
+        break;
+    }
     default: break;
     }
     bool changed = s_changed;
@@ -1188,6 +1228,18 @@ static void page_switchfw(Column &c)
 {
     char project[32] = "";
     muse_dualboot_foreign_slot(project, sizeof(project));
+#if CONFIG_MUSE_STICKY_SD
+    /* Staged dual-boot update (manual check on entering this screen). */
+    if (s_update_status[0]) note(c, s_update_status);
+    if (s_update_state == MUSE_DBOTA_STAGED) {
+        button(c, s_apply_armed_us ? "Tap again to apply update" : "Apply staged update",
+               ACT_APPLY_UPDATE);
+    }
+    if (s_update_state == MUSE_DBOTA_BUSY) {
+        note(c, "Do not power off. Books, settings and pairing are not touched.");
+        return;
+    }
+#endif
     char text[160];
     snprintf(text, sizeof(text),
              "Restart into the other firmware (%s)? Muse stays installed; "

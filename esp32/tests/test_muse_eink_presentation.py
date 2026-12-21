@@ -114,9 +114,12 @@ class MuseEinkWifiOwnershipTest(_CompiledFixture):
                 + section((ROOT / "components/muse/muse_chat.h").read_text(), "typedef enum {", "/* Starts the connection task;")
                 + section((ROOT / "components/muse/muse_state.h").read_text(), "typedef struct {", "void muse_state_init(")
                 + section((ROOT / "components/muse/muse_battery.h").read_text(), "typedef struct {", "void muse_battery_init("),
-            # s_switch_armed_us (dual-boot switch row) is not exercised here.
+            # Dual-boot switch/update rows are not exercised here.
             "status_globals.inc": section(settings, "/* Muse. */", "/* Sound. */").replace(
-                    "static int64_t s_switch_armed_us;\n", "")
+                    "static int64_t s_switch_armed_us;\n", "").replace(
+                    "static int64_t s_apply_armed_us;\n", "").replace(
+                    "static char s_update_status[192];\n", "").replace(
+                    "static muse_dbota_state_t s_update_state = MUSE_DBOTA_NONE;\n", "")
                 + section(settings, "/* Battery. */", "/* Text entry. */"),
             "status_tick.inc": section(settings, "static void tick_muse(", "static void tick_sound(")
                 + section(settings, "static void set_pm(", "static void tick_proxy("),

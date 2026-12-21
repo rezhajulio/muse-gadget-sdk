@@ -501,15 +501,18 @@ menu "Muse"
             mechanism the WG1200 board uses in wxm_boot_mgr.c.
 
     config MUSE_STICKY_SD
-        bool "Mount the reTerminal Sticky's microSD card at /sdcard"
+        bool "Mount the reTerminal Sticky's microSD card at /sdcard on demand"
         depends on MUSE_BOARD_RETERMINAL_STICKY
         default n
         help
-            Watches the card-detect pin and mounts an inserted card's FAT
-            filesystem at /sdcard (never formatting it), on the panel's SPI
-            bus. Nothing in the firmware reads the card yet, so it's off: a
-            mount costs a task, time on the bus the e-paper shares, and parsing
-            whatever card is inserted. Turn it on for a feature that uses it.
+            The staged dual-boot update writer: from Settings > Switch
+            firmware only, the SD rail powers up and the card's FAT
+            filesystem mounts at /sdcard (never formatting it), on the
+            panel's SPI bus, to check .dualboot-ota/manifest.json for a
+            staged neighbour update and, on confirmation, write it.
+            Unmounted and rail off on leaving the screen; normal Muse
+            operation never touches the card. The dual-boot overlay
+            turns it on.
 
     # The Muse tools' serial port: the console UART behind the board's USB
     # bridge, where the chip's own USB Serial/JTAG isn't wired to a connector

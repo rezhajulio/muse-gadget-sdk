@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include "esp_err.h"
 #include "esp_partition.h"
+#include "muse_dualboot_ota_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,19 @@ const esp_partition_t *muse_dualboot_foreign_slot(char *desc_project, unsigned d
 /* True when a self-update would overwrite a foreign firmware: OTA writers
  * must refuse. */
 bool muse_dualboot_ota_blocked(void);
+
+/* True when the live partition table is the v3 dual-boot layout
+ * (app0 @0x10000, app1 @0x800000, muse_nvs @0xff0000, otadata @0xe000),
+ * read from the table itself, not a stored string. */
+bool muse_dualboot_live_table_v3(void);
+
+/* The one exception to the foreign-slot refusal: a staged neighbour
+ * update whose manifest, image descriptor and current slot descriptor
+ * all name the same project, verified by size + SHA-256, for this chip,
+ * fitting the slot, on a v3 table, with battery/USB headroom (see
+ * muse_dualboot_ota_core.h). Every other OTA path keeps refusing. */
+bool muse_dualboot_staged_update_allowed(const muse_dualboot_staged_check_t *check,
+                                         const char **reason);
 
 /* Point otadata at the foreign slot and restart into it (muse_restart).
  * ESP_ERR_NOT_FOUND when there is no foreign slot to switch to. */

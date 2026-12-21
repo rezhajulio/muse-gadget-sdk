@@ -48,6 +48,7 @@ static i2s_chan_handle_t s_mic;
 #if CONFIG_MUSE_STICKY_SD
 static sdmmc_card_t *s_card;
 static SemaphoreHandle_t s_sd_lock;
+static int s_sd_refs;   /* update screen + writer; unmount at zero */
 #endif
 static bool s_mic_on;
 static int64_t s_gauge_log_us;
@@ -81,7 +82,6 @@ static esp_err_t sd_bus_init(void)
     return spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
 }
 
-static void sd_task(void *arg);
 void sticky_eink_probe_controller(void);   /* board_reterminal_sticky_eink.cpp */
 #endif
 
@@ -107,7 +107,14 @@ static esp_err_t init(void)
      * GPIO47 and RST GPIO17 are held the same way, but FreeInk's
      * display begin() releases those itself.) */
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_8, 1), TAG, "SD chip select");
+#if CONFIG_MUSE_STICKY_SD
+    /* On demand only (the dual-boot update screen): the SD rail stays
+     * off in normal operation, so the card and the shared SPI bus are
+     * untouched until sd_mount() powers it. */
+    ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_10, 0), TAG, "SD power");
+#else
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_10, 1), TAG, "SD power");
+#endif
     ESP_RETURN_ON_ERROR(gpio_hold_dis(GPIO_NUM_10), TAG, "release SD power hold");
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_38, 0), TAG, "mic power");
     ESP_RETURN_ON_ERROR(gpio_hold_dis(GPIO_NUM_38), TAG, "release mic power hold");
@@ -152,9 +159,9 @@ static esp_err_t init(void)
     sticky_eink_probe_controller();   /* before the bus: the probe takes its pins */
     ESP_RETURN_ON_ERROR(sd_bus_init(), TAG, "shared SD/panel SPI bus");
     s_sd_lock = xSemaphoreCreateMutex();
-    if (!s_sd_lock || xTaskCreate(sd_task, "sticky_sd", 4096, NULL, 2, NULL) != pdPASS) {
-        ESP_LOGW(TAG, "SD hotplug monitor unavailable");
-    }
+    if (!s_sd_lock) ESP_LOGW(TAG, "SD mount unavailable");
+    /* No hotplug task, no mount here: sd_mount() from the update screen
+     * is the only mounter (dual-boot OTA design, on-demand SD). */
 #endif
     return ESP_OK;
 }
@@ -243,40 +250,60 @@ static int touch_read(int16_t *x, int16_t *y)
 }
 
 #if CONFIG_MUSE_STICKY_SD
-static void sd_task(void *arg)
+/* Mount the card at /sdcard, FAT, never formatting it. Refcounted: the
+ * update screen holds one reference, the writer another, so leaving the
+ * screen mid-write cannot unmount under the writer. The rail is powered
+ * only while mounted. Nothing here writes to the card. */
+static esp_err_t sd_mount(void)
 {
-    (void)arg;
-    int64_t retry_at = 0;
-    for (;;) {
-        xSemaphoreTake(s_sd_lock, portMAX_DELAY);
-        bool inserted = !gpio_get_level(GPIO_NUM_11);
-        if (!inserted && s_card) {
-            esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
-            s_card = NULL;
-            ESP_LOGI(TAG, "SD card removed");
-        }
-        if (inserted && !s_card && esp_timer_get_time() >= retry_at) {
-            sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-            host.slot = SPI2_HOST;
-            host.max_freq_khz = 20000;
-            sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
-            slot.host_id = SPI2_HOST;
-            slot.gpio_cs = GPIO_NUM_8;
-            const esp_vfs_fat_sdmmc_mount_config_t config = {
-                .format_if_mount_failed = false,
-                .max_files = 4,
-            };
-            esp_err_t err = esp_vfs_fat_sdspi_mount("/sdcard", &host, &slot, &config, &s_card);
-            if (err == ESP_OK) ESP_LOGI(TAG, "SD card mounted at /sdcard");
-            else {
-                s_card = NULL;
-                ESP_LOGW(TAG, "SD mount: %s", esp_err_to_name(err));
-                retry_at = esp_timer_get_time() + 5000000;
-            }
-        }
+    if (!s_sd_lock) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    if (s_card) {
+        s_sd_refs++;
         xSemaphoreGive(s_sd_lock);
-        vTaskDelay(pdMS_TO_TICKS(500));
+        return ESP_OK;
     }
+    gpio_set_level(GPIO_NUM_8, 1);    /* CS idle high before power */
+    gpio_set_level(GPIO_NUM_10, 1);   /* SD rail on */
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (!gpio_get_level(GPIO_NUM_11)) {   /* card detect, active low */
+        sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+        host.slot = SPI2_HOST;
+        host.max_freq_khz = 20000;
+        sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+        slot.host_id = SPI2_HOST;
+        slot.gpio_cs = GPIO_NUM_8;
+        const esp_vfs_fat_sdmmc_mount_config_t config = {
+            .format_if_mount_failed = false,   /* never format: books live here */
+            .max_files = 4,
+        };
+        err = esp_vfs_fat_sdspi_mount("/sdcard", &host, &slot, &config, &s_card);
+    }
+    if (err == ESP_OK) {
+        s_sd_refs = 1;
+        ESP_LOGI(TAG, "SD card mounted at /sdcard (on demand)");
+    } else {
+        s_card = NULL;
+        gpio_set_level(GPIO_NUM_10, 0);
+        ESP_LOGW(TAG, "SD mount: %s", esp_err_to_name(err));
+    }
+    xSemaphoreGive(s_sd_lock);
+    return err;
+}
+
+static void sd_unmount(void)
+{
+    if (!s_sd_lock) return;
+    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+    if (s_sd_refs > 0) s_sd_refs--;
+    if (s_sd_refs == 0 && s_card) {
+        esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
+        s_card = NULL;
+        gpio_set_level(GPIO_NUM_10, 0);   /* rail back off */
+        ESP_LOGI(TAG, "SD card unmounted, rail off");
+    }
+    xSemaphoreGive(s_sd_lock);
 }
 #endif
 
@@ -394,6 +421,8 @@ static esp_err_t power_off(void)
         if (s_card) {
             esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
             s_card = NULL;
+            s_sd_refs = 0;
+            gpio_set_level(GPIO_NUM_10, 0);
         }
         xSemaphoreGive(s_sd_lock);
     }
@@ -434,6 +463,10 @@ static const muse_board_t s_board = {
     .poll_buttons = poll_buttons,
     .wait_buttons = wait_buttons,
     .read_power = read_power,
+#if CONFIG_MUSE_STICKY_SD
+    .sd_mount = sd_mount,
+    .sd_unmount = sd_unmount,
+#endif
     .charged = MUSE_CHARGED_DONE,   /* the BQ27220's FC bit; MUSE_CHARGED_PERCENT for the % fallback */
     .power_off = power_off,
     .safe_key = safe_key,

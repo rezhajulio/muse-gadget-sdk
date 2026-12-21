@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Rezha Julio
 # SPDX-License-Identifier: Apache-2.0
 # Rezha's Sticky dual-boot layout (dump 2026-12-15): table at 0x8000,
-# app0/app1 6.25 MB each. App-only flash into app0; his bootloader and
+# table v3: app0 @0x10000, app1 @0x800000, 0x7f0000 each, muse_nvs
+# @0xff0000, no spiffs. App-only flash into app1; his bootloader and
 # partition table stay untouched.
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_sticky_dualboot.csv"
@@ -29,3 +30,9 @@ CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
 CONFIG_MUSE_NVS_ISOLATED=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# Staged dual-boot OTA (Phase 1): Muse mounts the SD card on demand from
+# Settings > Switch firmware only, checks .dualboot-ota/manifest.json for
+# a staged CrossPlay update, and on confirmation writes app0 under the
+# staged-update guard. Unmounted (rail off) on exit; FAT never formats.
+CONFIG_MUSE_STICKY_SD=y

@@ -213,6 +213,31 @@ if(CONFIG_MUSE_ENABLED)
     elseif(CONFIG_MUSE_BOARD_RETERMINAL_STICKY)
         list(APPEND srcs "boards/board_reterminal_sticky.c")
         list(APPEND srcs "boards/board_reterminal_sticky_eink.cpp")
+        if(CONFIG_MUSE_STICKY_SD)
+            # Staged dual-boot update writer (muse_dualboot_ota.h), with
+            # the full commit + build date embedded (OTA Phase 0): CI
+            # passes MUSE_BUILD_COMMIT/MUSE_BUILT_AT, local builds fall
+            # back to git HEAD + configure time. Sanitized before use.
+            list(APPEND srcs "muse_dualboot_ota.c")
+            set(_dbota_commit "$ENV{MUSE_BUILD_COMMIT}")
+            if(NOT _dbota_commit MATCHES "^[0-9a-f]+$" OR NOT _dbota_commit)
+                find_package(Git QUIET)
+                if(GIT_FOUND)
+                    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${COMPONENT_DIR}" rev-parse HEAD
+                                    OUTPUT_VARIABLE _dbota_commit OUTPUT_STRIP_TRAILING_WHITESPACE
+                                    ERROR_QUIET)
+                endif()
+            endif()
+            if(NOT _dbota_commit MATCHES "^[0-9a-f]+$")
+                set(_dbota_commit "unknown")
+            endif()
+            set(_dbota_date "$ENV{MUSE_BUILT_AT}")
+            if(NOT _dbota_date MATCHES "^[0-9TZ:.-]+$")
+                string(TIMESTAMP _dbota_date "%Y-%m-%dT%H:%M:%SZ" UTC)
+            endif()
+            set_source_files_properties("muse_dualboot_ota.c" PROPERTIES COMPILE_DEFINITIONS
+                "MUSE_BUILD_COMMIT=\"${_dbota_commit}\";MUSE_BUILD_DATE=\"${_dbota_date}\"")
+        endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)
         list(APPEND srcs "boards/board_waveshare_s3_216.c" "boards/muse_lcd_bands.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_206)

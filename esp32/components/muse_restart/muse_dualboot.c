@@ -61,6 +61,36 @@ bool muse_dualboot_ota_blocked(void)
     return foreign != NULL;
 }
 
+bool muse_dualboot_live_table_v3(void)
+{
+    const esp_partition_t *app0 = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, "app0");
+    const esp_partition_t *app1 = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, "app1");
+    const esp_partition_t *nvs = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "muse_nvs");
+    const esp_partition_t *otadata = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, "otadata");
+    return app0 && app1 && nvs && otadata &&
+           app0->address == MUSE_DUALBOOT_TABLE_V3_APP0_ADDR &&
+           app0->size == MUSE_DUALBOOT_TABLE_V3_APP_SIZE &&
+           app1->address == MUSE_DUALBOOT_TABLE_V3_APP1_ADDR &&
+           app1->size == MUSE_DUALBOOT_TABLE_V3_APP_SIZE &&
+           nvs->address == MUSE_DUALBOOT_TABLE_V3_NVS_ADDR &&
+           nvs->size == MUSE_DUALBOOT_TABLE_V3_NVS_SIZE &&
+           otadata->address == MUSE_DUALBOOT_TABLE_V3_OTADATA_ADDR;
+}
+
+bool muse_dualboot_staged_update_allowed(const muse_dualboot_staged_check_t *check,
+                                         const char **reason)
+{
+    bool ok = muse_dualboot_staged_check_ok(check, reason);
+    if (!ok) {
+        ESP_LOGW(TAG, "staged update refused: %s", reason && *reason ? *reason : "?");
+    }
+    return ok;
+}
+
 esp_err_t muse_dualboot_switch(void)
 {
     char project[sizeof(((esp_app_desc_t *)0)->project_name)];

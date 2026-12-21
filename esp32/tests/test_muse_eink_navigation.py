@@ -61,7 +61,7 @@ class MuseEinkNavigationTest(unittest.TestCase):
             "navigation_handlers.inc": section(settings, "static void on_wifi_pass(", "static void on_muse_host_done(")
                 + section(settings, "static void text_ready(", "static void on_action("),
             "navigation_input.inc": section(ui, "static void handle_touch(", "static void ui_task("),
-            "sticky_sd_bus.inc": section(board, "static esp_err_t sd_bus_init(", "static void sd_task("),
+            "sticky_sd_bus.inc": section(board, "static esp_err_t sd_bus_init(", "void sticky_eink_probe_controller("),
             "freeink_spi_begin.inc": section(spi, "void SPIClass::begin(", "void SPIClass::end("),
         }
         for name, content in parts.items():
