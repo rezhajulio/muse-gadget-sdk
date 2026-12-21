@@ -70,7 +70,7 @@ static Page s_page = WIFI, s_text_back = WIFI;
 static int s_scroll, s_saved_n, s_forget_armed;
 static uint32_t s_shown_scan_gen;
 static bool s_changed, s_text_password, s_text_reveal;
-static int64_t s_link_reset_armed_us, s_batt_shown_us, s_switch_armed_us;
+static int64_t s_link_reset_armed_us, s_batt_shown_us, s_switch_armed_us, s_apply_armed_us;
 static char s_link_reset_lbl[24], s_text_title[SHOWN_MAX], s_text_hint[64], s_join_ssid[MUSE_SSID_MAX+1];
 static char *s_text;
 static size_t s_text_max;
@@ -79,6 +79,8 @@ static text_done_cb_t s_text_done;
 static KeyboardEntry s_entry;
 #include "keyboard_snapshot.inc"
 static bool settings_tick() { return false; }
+static void muse_dualboot_ota_screen_enter() {}
+static void muse_dualboot_ota_screen_exit() {}
 static void settings_scroll(int) {}
 static void set_page(bool settings) { s_settings = settings; }
 static std::string saved_ssid, saved_pass;
@@ -285,7 +287,7 @@ static const char *TAG = "freeink";
 static constexpr spi_host_device_t kHost = SPI2_HOST;
 static constexpr size_t kChunk = 4092;
 static uint8_t *s_dma;
-struct SPIClass { bool _ownsBus{}; void begin(int8_t,int8_t,int8_t,int8_t); };
+struct SPIClass { bool _ownsBus{}, _begun{}; int8_t _ss = -1; void begin(int8_t,int8_t,int8_t,int8_t); };
 #include "sticky_sd_bus.inc"
 #include "freeink_spi_begin.inc"
 static void sd_test(const std::string &name) {

@@ -21,10 +21,10 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  *
- * FreeInk's idf/include/SPI.h at fe8d01fd, with bus() and pinSS() added: its
- * Sticky driver calls them (Ssd1677Driver.cpp, stickyHasSsd2677) and the
- * upstream header lacks them. Placed first on FreeInk's include path
- * (components/muse/CMakeLists.txt).
+ * FreeInk's idf/include/SPI.h at the pinned 86852d50, kept in step with
+ * it: bus()/pinSS() (Ssd1677Driver.cpp, stickyHasSsd2677) and the
+ * _begun/_ss members ArduinoCompat.cpp writes. Placed first on
+ * FreeInk's include path (components/muse/CMakeLists.txt).
  */
 
 #pragma once
@@ -65,12 +65,14 @@ class SPIClass {
   void endTransaction();
   uint8_t transfer(uint8_t data);
   void writeBytes(const uint8_t* data, uint32_t size);
-  spi_device_handle_t bus() const { return _dev; }
-  int8_t pinSS() const { return -1; }
+  bool bus() const { return _begun; }
+  int8_t pinSS() const { return _ss; }
 
  private:
   spi_device_handle_t _dev = nullptr;
   SPISettings _settings;
   bool _ownsBus = false;
+  bool _begun = false;
+  int8_t _ss = -1;
 };
 extern SPIClass SPI;
