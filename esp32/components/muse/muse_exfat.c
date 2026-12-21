@@ -326,7 +326,12 @@ static bool head_sink(void *vctx, const uint8_t *data, size_t len)
     size_t take = len > c->cap - c->got ? c->cap - c->got : len;
     memcpy(c->dst + c->got, data, take);
     c->got += take;
-    return c->got < c->cap;
+    /* Always true: read_head caps the stream at `cap` bytes, so filling
+     * the buffer exactly is success, not an abort. Returning false here
+     * made stream_visit report an error whenever the caller asked for
+     * exactly `cap` bytes of a larger file (the 0x70-byte image header),
+     * while smaller reads (the manifest) worked. */
+    return true;
 }
 
 int64_t muse_exfat_read_head(muse_exfat_t *fs, const muse_exfat_file_t *file,

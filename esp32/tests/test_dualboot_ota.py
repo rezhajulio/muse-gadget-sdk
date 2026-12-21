@@ -307,7 +307,14 @@ class ExfatStagedSourceTest(unittest.TestCase):
             return bytes(out)
 
         manifest = b'{"schema":1,"project":"Crossplay"}' * 3
-        asset = bytes((i * 7) % 251 for i in range(10000))
+        asset = bytearray((i * 7) % 251 for i in range(10000))
+        # ESP image header shape: magic at 0, chip id at 12, app
+        # descriptor magic at 0x20, project name at 0x50.
+        asset[0] = 0xE9
+        struct.pack_into("<H", asset, 12, 9)
+        struct.pack_into("<I", asset, 0x20, 0xABCD5432)
+        asset[0x50:0x50 + 32] = b"Crossplay" + b"\0" * 23
+        asset = bytes(asset)
         root = bytearray(32)
         root[0] = 0x81
         root += entry(".dualboot-ota", True, 3, spc * sec)
@@ -351,6 +358,20 @@ int main(int argc, char **argv) {
     int64_t n = muse_exfat_read_head(&fs, &mf, buf, sizeof buf);
     printf("manifest %lld %.*s\n", (long long)n, (int)n, buf);
     if (!muse_exfat_find_in(&fs, &dir, "crossplay-sticky-dev.bin", &af)) return 5;
+    /* Header read: exactly cap bytes from a larger fragmented file.
+     * Regression: this used to fail because the head sink returned
+     * false on a full buffer and the stream called that an error. */
+    uint8_t head[0x70];
+    int64_t hn = muse_exfat_read_head(&fs, &af, head, sizeof head);
+    if (hn != (int64_t)sizeof head) return 7;
+    if (head[0] != 0xE9) return 8;
+    uint32_t magic; memcpy(&magic, head + 0x20, 4);
+    if (magic != 0xABCD5432u) return 9;
+    if (strcmp((const char *)head + 0x50, "Crossplay") != 0) return 10;
+    /* Exact-cap read of the contiguous manifest, and a 512-byte head. */
+    if (muse_exfat_read_head(&fs, &mf, buf, (size_t)mf.size) != (int64_t)mf.size) return 11;
+    if (muse_exfat_read_head(&fs, &af, buf, sizeof buf) != (int64_t)sizeof buf) return 12;
+    printf("head %lld ok\n", (long long)hn);
     FILE *out = fopen(argv[2], "wb");
     static uint8_t chunk[4096];
     int64_t got = muse_exfat_stream(&fs, &af, chunk, sizeof chunk, sink, out);
