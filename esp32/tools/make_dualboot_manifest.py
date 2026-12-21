@@ -9,6 +9,10 @@ before the neighbour firmware writes it. When OTA_SIGNING_KEY is in the
 environment (Actions secret: base64 Ed25519 seed or PEM), the manifest
 is signed (phase 4, tools/ed25519_sign.py); without it signature stays
 null and devices accept it with a log line, as designed.
+
+--compat-out also writes an unsigned copy: pre-signing CrossPlay builds
+reject a non-null signature outright, so manifest.json stays unsigned
+for them while current firmware fetches manifest-signed.json.
 """
 
 from __future__ import annotations
@@ -49,6 +53,8 @@ def main() -> None:
     ap.add_argument("--commit", required=True, help="full commit SHA")
     ap.add_argument("--built-at", required=True, help="UTC build time, ISO 8601 Z")
     ap.add_argument("--out", type=pathlib.Path, required=True)
+    ap.add_argument("--compat-out", type=pathlib.Path, default=None,
+                    help="also write an unsigned copy for pre-signing firmware")
     args = ap.parse_args()
     if len(args.commit) != 40 or any(c not in "0123456789abcdef" for c in args.commit):
         ap.error("--commit must be a full lowercase SHA")
@@ -67,6 +73,9 @@ def main() -> None:
     else:
         print("OTA_SIGNING_KEY not set; manifest unsigned", file=sys.stderr)
     args.out.write_text(json.dumps(m, indent=2) + "\n")
+    if args.compat_out:
+        compat = dict(m, signature=None)
+        args.compat_out.write_text(json.dumps(compat, indent=2) + "\n")
 
 
 if __name__ == "__main__":

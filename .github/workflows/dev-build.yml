@@ -113,9 +113,10 @@ jobs:
           cp build-sticky-dualboot/muse-gadget.bin "out/muse-sticky-dualboot-${short}.bin"
           cp build-sticky-dualboot/partition_table/partition-table.bin "out/partition-table-sticky-dualboot-${short}.bin"
           python3 tools/make_dualboot_manifest.py "out/muse-sticky-dualboot-${short}.bin" \
-            --commit "$GITHUB_SHA" --built-at "$MUSE_BUILT_AT" --out out/manifest.json
-          cat out/manifest.json
-          sha256sum out/*.bin out/manifest.json | tee out/SHA256SUMS.txt
+            --commit "$GITHUB_SHA" --built-at "$MUSE_BUILT_AT" \
+            --out out/manifest-signed.json --compat-out out/manifest.json
+          cat out/manifest-signed.json
+          sha256sum out/*.bin out/manifest.json out/manifest-signed.json | tee out/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -139,7 +140,7 @@ jobs:
 
               esptool --chip esp32s3 -p PORT -b 230400 write-flash 0x800000 muse-sticky-dualboot-${short}.bin
 
-          manifest.json describes this build for staged dual-boot OTA
+          manifest-signed.json describes this build (manifest.json is the unsigned compat copy) for staged dual-boot OTA
           (project muse-gadget, slot app1, min_table v3). CrossPlay
           downloads and stages Muse updates; Muse itself does not
           download or stage its own update (exFAT card is read-only
@@ -153,6 +154,7 @@ jobs:
             "out/muse-sticky-dualboot-${short}.bin" \
             "out/partition-table-sticky-dualboot-${short}.bin" \
             out/manifest.json \
+            out/manifest-signed.json \
             out/SHA256SUMS.txt \
             --prerelease --target "$GITHUB_SHA" \
             --title "Muse Sticky dual-boot dev (${short})" \
