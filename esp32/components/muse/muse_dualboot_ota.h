@@ -25,19 +25,35 @@ extern "C" {
 #endif
 
 /*
- * Staged dual-boot update, Muse as writer (OTA Phase 1): CrossPlay stages
- * its own update on SD (/sdcard/.dualboot-ota/manifest.json, state=staged)
- * and switches here; this module, only from the Settings > Switch screen,
- * mounts the card on demand, shows the staged update, and on the user's
- * confirmation re-verifies it and writes the neighbour slot (app0) under
- * muse_dualboot_staged_update_allowed(). Manual only: nothing here runs
- * at boot, on Wi-Fi join, or in the background.
+ * Staged dual-boot update (OTA phases 1-4), only from the Settings >
+ * Switch screen, manual only: nothing here runs at boot, on Wi-Fi
+ * join, or in the background. The card is mounted on demand.
+ *
+ * Phase 1 (writer): CrossPlay stages its own update on SD
+ * (.dualboot-ota/manifest.json, state=staged) and switches here; on
+ * confirmation this module re-verifies and writes the neighbour slot
+ * (app0) under muse_dualboot_staged_update_allowed().
+ * Phase 2 (own update): check the muse-gadget-sdk dev-latest release
+ * manifest, and on confirmation download + stage the new Muse build
+ * on SD for CrossPlay to write into app1. Staging needs a writable
+ * card: FAT32 works; exFAT is read-only in Muse (no exFAT writer), so
+ * on exFAT the check still runs but staging is refused with a clear
+ * message - use a FAT32 card or flash via USB. ExFAT sectors are
+ * never written.
+ * Phase 3: health confirmation of an own update CrossPlay wrote
+ * (state written -> confirmed, last_applied_commit in muse_nvs dbota,
+ * rollback archive on FAT), downgrade defaults to cancel, battery
+ * gate, stale-manifest discard.
+ * Phase 4: Ed25519 manifest signature verification against the
+ * embedded public key. Present-but-invalid refuses; absent is
+ * allowed and logged (releases before the CI secret, or a secret
+ * that does not match the embedded key, publish unsigned).
  *
  * Data safety: the only flash written is the verified neighbour app
- * slot; muse_nvs/nvs/spiffs are never erased or written. The only SD
- * files touched are inside .dualboot-ota/ (manifest.json and its .tmp);
- * the staged .bin, rollback binaries, books and settings are never
- * deleted or overwritten. Any mismatch aborts before erase.
+ * slot; muse_nvs/nvs/spiffs are never erased (dbota keys only). The
+ * only SD files touched are inside .dualboot-ota/; books, settings
+ * and reading progress are never deleted or overwritten. Any
+ * mismatch aborts before erase.
  */
 
 typedef enum {
@@ -61,6 +77,30 @@ typedef struct {
     char message[160];
 } muse_dbota_status_t;
 
+/* Own (Muse) update check/download state, beside the neighbour
+ * staged-update state above. */
+typedef enum {
+    MUSE_DBOTA_OWN_NONE = 0,
+    MUSE_DBOTA_OWN_CHECKING,     /* fetching the release manifest */
+    MUSE_DBOTA_OWN_AVAILABLE,    /* newer build offered */
+    MUSE_DBOTA_OWN_OLDER,        /* probable downgrade; default cancel */
+    MUSE_DBOTA_OWN_UP_TO_DATE,
+    MUSE_DBOTA_OWN_DOWNLOADING,  /* downloading + staging to SD */
+    MUSE_DBOTA_OWN_STAGED,       /* staged; switch to CrossPlay to apply */
+    MUSE_DBOTA_OWN_EXFAT,        /* available but exFAT card cannot stage */
+    MUSE_DBOTA_OWN_FAILED
+} muse_dbota_own_state_t;
+
+typedef struct {
+    muse_dbota_own_state_t state;
+    char commit_short[16];
+    char built_at[32];
+    uint32_t size;
+    int progress_pct;
+    bool downgrade;
+    char message[192];
+} muse_dbota_own_status_t;
+
 #if CONFIG_MUSE_STICKY_SD
 /* Switch screen opened/closed: mount on demand + check, unmount on exit
  * (deferred past a running write by the board's mount refcount). */
@@ -70,6 +110,17 @@ void muse_dualboot_ota_screen_exit(void);
 bool muse_dualboot_ota_apply(void);
 void muse_dualboot_ota_status(muse_dbota_status_t *out);
 bool muse_dualboot_ota_busy(void);
+/* Own update: manual check (Wi-Fi fetch of the release manifest),
+ * then download + stage on confirmation. False if a worker runs or
+ * (download) no checked update is available. */
+bool muse_dualboot_ota_own_check(void);
+bool muse_dualboot_ota_own_download(void);
+void muse_dualboot_ota_own_status(muse_dbota_own_status_t *out);
+/* Discard a staged/failed manifest (FAT: unlink manifest.json inside
+ * .dualboot-ota/ only; the staged .bin is kept). False if not
+ * discardable (e.g. exFAT, where Muse cannot write the card). */
+bool muse_dualboot_ota_discard(void);
+bool muse_dualboot_ota_discardable(void);
 /* Full commit + build date embedded at build time (Phase 0), for the
  * update screen and logs. "unknown" outside a git/CI build. */
 const char *muse_build_commit(void);
@@ -83,6 +134,14 @@ static inline void muse_dualboot_ota_status(muse_dbota_status_t *out)
     if (out) *out = (muse_dbota_status_t){.state = MUSE_DBOTA_UNAVAILABLE};
 }
 static inline bool muse_dualboot_ota_busy(void) { return false; }
+static inline bool muse_dualboot_ota_own_check(void) { return false; }
+static inline bool muse_dualboot_ota_own_download(void) { return false; }
+static inline void muse_dualboot_ota_own_status(muse_dbota_own_status_t *out)
+{
+    if (out) *out = (muse_dbota_own_status_t){.state = MUSE_DBOTA_OWN_NONE};
+}
+static inline bool muse_dualboot_ota_discard(void) { return false; }
+static inline bool muse_dualboot_ota_discardable(void) { return false; }
 static inline const char *muse_build_commit(void) { return "unknown"; }
 static inline const char *muse_build_date(void) { return "unknown"; }
 #endif

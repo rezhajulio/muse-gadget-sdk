@@ -17,7 +17,9 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /*
@@ -127,4 +129,140 @@ static inline bool muse_dualboot_staged_check_ok(const muse_dualboot_staged_chec
         why = "battery below 30%; plug in USB";
     if (reason) *reason = why;
     return why == NULL;
+}
+
+/* ─── Phases 2-4: own-update offer, health, manifest signature ──────────
+ * Pure decisions shared by the device code and the host tests. The
+ * signature protocol is shared with CrossPlay: Ed25519 over the UTF-8
+ * canonical string below, signature base64 in the manifest. A present
+ * but invalid signature refuses; an absent one is allowed (and logged
+ * by the caller) so releases published before the CI secret existed
+ * still stage. */
+
+/* Fields of a release manifest, as strings exactly as published.
+ * schema/size are rendered decimal. Any NULL/empty field fails. */
+typedef struct {
+    int schema;
+    const char *project;
+    const char *repo;
+    const char *branch;
+    const char *commit;
+    const char *short_;
+    const char *built_at;
+    const char *asset;
+    uint32_t size;
+    const char *sha256;
+    const char *slot;
+    const char *min_table;
+} muse_dbota_manifest_fields_t;
+
+/* "schema|project|repo|branch|commit|short|built_at|asset|size|sha256|slot|min_table"
+ * Returns the length written (excluding NUL), or -1. A '|' inside a
+ * field would make the encoding ambiguous, so it is refused. */
+static inline int muse_dbota_canonical(const muse_dbota_manifest_fields_t *f,
+                                       char *dst, size_t cap)
+{
+    if (!f || !dst || cap == 0) return -1;
+    const char *parts[10] = {f->project, f->repo,    f->branch, f->commit,
+                             f->short_,  f->built_at, f->asset,  f->sha256,
+                             f->slot,    f->min_table};
+    for (int i = 0; i < 10; i++) {
+        if (!parts[i] || !parts[i][0] || strchr(parts[i], '|')) return -1;
+    }
+    int n = snprintf(dst, cap, "%d|%s|%s|%s|%s|%s|%s|%s|%lu|%s|%s|%s",
+                     f->schema, f->project, f->repo, f->branch, f->commit,
+                     f->short_, f->built_at, f->asset,
+                     (unsigned long)f->size, f->sha256, f->slot, f->min_table);
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return n;
+}
+
+/* Strict base64 decode into dst; returns bytes written or -1.
+ * Padding required exactly as RFC 4648; no whitespace. */
+static inline int muse_dbota_b64_decode(const char *src, uint8_t *dst, size_t cap)
+{
+    if (!src || !dst) return -1;
+    size_t n = strlen(src);
+    if (n == 0 || n % 4 != 0) return -1;
+    size_t pad = 0;
+    if (src[n - 1] == '=') pad++;
+    if (n > 1 && src[n - 2] == '=') pad++;
+    size_t out_len = n / 4 * 3 - pad;
+    if (out_len > cap) return -1;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 4) {
+        uint32_t v = 0;
+        for (int j = 0; j < 4; j++) {
+            char c = src[i + j];
+            uint32_t d;
+            if (c >= 'A' && c <= 'Z') d = (uint32_t)(c - 'A');
+            else if (c >= 'a' && c <= 'z') d = (uint32_t)(c - 'a' + 26);
+            else if (c >= '0' && c <= '9') d = (uint32_t)(c - '0' + 52);
+            else if (c == '+') d = 62;
+            else if (c == '/') d = 63;
+            else if (c == '=' && i + j >= n - pad) d = 0;
+            else return -1;
+            v = (v << 6) | d;
+        }
+        if (o < out_len) dst[o++] = (uint8_t)(v >> 16);
+        if (o < out_len) dst[o++] = (uint8_t)(v >> 8);
+        if (o < out_len) dst[o++] = (uint8_t)v;
+    }
+    return (int)out_len;
+}
+
+/* Commit identity: equal, or one is a prefix of the other with at
+ * least 7 chars (short SHAs in descriptors vs full in manifests).
+ * "unknown"/empty never matches. */
+static inline bool muse_dbota_commit_matches(const char *a, const char *b)
+{
+    if (!a || !b || !a[0] || !b[0]) return false;
+    if (strcmp(a, "unknown") == 0 || strcmp(b, "unknown") == 0) return false;
+    size_t na = strlen(a), nb = strlen(b);
+    size_t n = na < nb ? na : nb;
+    if (n < 7) return false;
+    return strncmp(a, b, n) == 0;
+}
+
+typedef enum {
+    MUSE_DBOTA_OFFER_NONE = 0,   /* same commit, or already applied */
+    MUSE_DBOTA_OFFER_NEWER,      /* default: update */
+    MUSE_DBOTA_OFFER_OLDER       /* probable downgrade: default cancel */
+} muse_dbota_offer_t;
+
+/* dev-latest is rolling; ordering is by build date only (ISO 8601 UTC
+ * strings compare lexicographically). Unknown dates count as older:
+ * the safe default is cancel. last_applied suppresses re-offering a
+ * commit this device already confirmed, even if CI republishes it. */
+static inline muse_dbota_offer_t muse_dbota_offer_decide(
+    const char *running_commit, const char *running_built_at,
+    const char *available_commit, const char *available_built_at,
+    const char *last_applied_commit)
+{
+    if (!available_commit || !available_commit[0]) return MUSE_DBOTA_OFFER_NONE;
+    if (muse_dbota_commit_matches(running_commit, available_commit))
+        return MUSE_DBOTA_OFFER_NONE;
+    if (last_applied_commit &&
+        muse_dbota_commit_matches(last_applied_commit, available_commit))
+        return MUSE_DBOTA_OFFER_NONE;
+    if (running_built_at && available_built_at &&
+        strcmp(running_built_at, "unknown") != 0 &&
+        strcmp(available_built_at, running_built_at) > 0)
+        return MUSE_DBOTA_OFFER_NEWER;
+    return MUSE_DBOTA_OFFER_OLDER;
+}
+
+typedef enum {
+    MUSE_DBOTA_HEALTH_NONE = 0,  /* not an own written update */
+    MUSE_DBOTA_HEALTH_CONFIRM,   /* written + running commit matches */
+    MUSE_DBOTA_HEALTH_MISMATCH   /* written but a different image runs */
+} muse_dbota_health_t;
+
+static inline muse_dbota_health_t muse_dbota_health_decide(
+    const char *state, const char *manifest_commit, const char *running_commit)
+{
+    if (!state || strcmp(state, "written") != 0) return MUSE_DBOTA_HEALTH_NONE;
+    return muse_dbota_commit_matches(manifest_commit, running_commit)
+               ? MUSE_DBOTA_HEALTH_CONFIRM
+               : MUSE_DBOTA_HEALTH_MISMATCH;
 }

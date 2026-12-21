@@ -218,7 +218,7 @@ if(CONFIG_MUSE_ENABLED)
             # the full commit + build date embedded (OTA Phase 0): CI
             # passes MUSE_BUILD_COMMIT/MUSE_BUILT_AT, local builds fall
             # back to git HEAD + configure time. Sanitized before use.
-            list(APPEND srcs "muse_dualboot_ota.c" "muse_exfat.c")
+            list(APPEND srcs "muse_dualboot_ota.c" "muse_exfat.c" "muse_ed25519.c")
             set(_dbota_commit "$ENV{MUSE_BUILD_COMMIT}")
             if(NOT _dbota_commit MATCHES "^[0-9a-f]+$" OR NOT _dbota_commit)
                 find_package(Git QUIET)

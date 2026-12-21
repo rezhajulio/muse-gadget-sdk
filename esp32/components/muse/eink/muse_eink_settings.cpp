@@ -110,6 +110,9 @@ enum : ActionId {
     ACT_PROXY_SAVE,
     ACT_SWITCH_FW,
     ACT_APPLY_UPDATE,
+    ACT_OWN_CHECK,
+    ACT_OWN_DOWNLOAD,
+    ACT_DISCARD_UPDATE,
     ACT_LAST,
 };
 
@@ -362,8 +365,12 @@ static char s_muse_host[MUSE_HOST_MAX + 1], s_muse_vm[MUSE_VM_MAX + 1], s_muse_t
 static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us, s_token_bad_us;
 static int64_t s_switch_armed_us;
 static int64_t s_apply_armed_us;
-static char s_update_status[192];
+static int64_t s_download_armed_us;
+static int64_t s_discard_armed_us;
+static char s_update_status[224];
 static muse_dbota_state_t s_update_state = MUSE_DBOTA_NONE;
+static char s_own_status[224];
+static muse_dbota_own_state_t s_own_state = MUSE_DBOTA_OWN_NONE;
 
 /* Bluetooth. */
 static char s_ble_status[96];
@@ -440,6 +447,8 @@ static void show(Page p)
     } else if (p == SWITCHFW) {
         s_switch_armed_us = 0;
         s_apply_armed_us = 0;
+        s_download_armed_us = 0;
+        s_discard_armed_us = 0;
         /* On-demand SD: mounted only while this screen is open, checked
          * for a staged neighbour update. Manual only, never at boot. */
         muse_dualboot_ota_screen_enter();
@@ -717,6 +726,28 @@ static void on_action(const ActionEvent &e, void *)
             muse_dualboot_ota_apply();
         } else {
             s_apply_armed_us = now;
+        }
+        break;
+    case ACT_OWN_CHECK:
+        /* Manual check only: fetch the Muse release manifest. */
+        if (!muse_dualboot_ota_busy()) muse_dualboot_ota_own_check();
+        break;
+    case ACT_OWN_DOWNLOAD:
+        /* Download + stage the Muse update on SD for CrossPlay to
+         * apply. Two taps; a downgrade arms with its warning shown. */
+        if (s_download_armed_us && now - s_download_armed_us < 5000000) {
+            s_download_armed_us = 0;
+            muse_dualboot_ota_own_download();
+        } else {
+            s_download_armed_us = now;
+        }
+        break;
+    case ACT_DISCARD_UPDATE:
+        if (s_discard_armed_us && now - s_discard_armed_us < 5000000) {
+            s_discard_armed_us = 0;
+            muse_dualboot_ota_discard();
+        } else {
+            s_discard_armed_us = now;
         }
         break;
     case ACT_TEXT_SHOW: s_text_reveal = !s_text_reveal; break;
@@ -1053,7 +1084,7 @@ bool settings_tick(void)
     case SWITCHFW: {
         muse_dbota_status_t u;
         muse_dualboot_ota_status(&u);
-        char buf[192];
+        char buf[224];
         if (u.state == MUSE_DBOTA_BUSY)
             snprintf(buf, sizeof(buf), "%s (%d%%)", u.message, u.progress_pct);
         else
@@ -1061,10 +1092,23 @@ bool settings_tick(void)
         bool layout = u.state != s_update_state;
         s_update_state = u.state;
         layout |= SET_NOTE(s_update_status, buf);
+        muse_dbota_own_status_t own;
+        muse_dualboot_ota_own_status(&own);
+        if (own.state == MUSE_DBOTA_OWN_DOWNLOADING)
+            snprintf(buf, sizeof(buf), "%s (%d%%)", own.message, own.progress_pct);
+        else
+            strlcpy(buf, own.message, sizeof(buf));
+        layout |= own.state != s_own_state;
+        s_own_state = own.state;
+        layout |= SET_NOTE(s_own_status, buf);
         if (s_apply_armed_us && esp_timer_get_time() - s_apply_armed_us >= 5000000)
             s_apply_armed_us = 0;
         if (s_switch_armed_us && esp_timer_get_time() - s_switch_armed_us >= 5000000)
             s_switch_armed_us = 0;
+        if (s_download_armed_us && esp_timer_get_time() - s_download_armed_us >= 5000000)
+            s_download_armed_us = 0;
+        if (s_discard_armed_us && esp_timer_get_time() - s_discard_armed_us >= 5000000)
+            s_discard_armed_us = 0;
         if (layout) {
             navigation_changed();
             /* SD-check state/layout shifts move every row below the note:
@@ -1242,9 +1286,32 @@ static void page_switchfw(Column &c)
         button(c, s_apply_armed_us ? "Tap again to apply update" : "Apply staged update",
                ACT_APPLY_UPDATE);
     }
-    if (s_update_state == MUSE_DBOTA_BUSY) {
+    if (s_own_status[0]) note(c, s_own_status);
+    if (s_update_state == MUSE_DBOTA_BUSY ||
+        s_own_state == MUSE_DBOTA_OWN_DOWNLOADING) {
         note(c, "Do not power off. Books, settings and pairing are not touched.");
         return;
+    }
+    if (s_own_state == MUSE_DBOTA_OWN_AVAILABLE) {
+        button(c, s_download_armed_us ? "Tap again to download & stage"
+                                      : "Download & stage Muse update",
+               ACT_OWN_DOWNLOAD);
+    } else if (s_own_state == MUSE_DBOTA_OWN_OLDER) {
+        /* Downgrade: default is cancel (the button below); downloading
+         * the older build takes two deliberate taps. */
+        button(c, s_download_armed_us ? "Tap again to download older build"
+                                      : "Download older build (downgrade)",
+               ACT_OWN_DOWNLOAD);
+    }
+    if (s_own_state != MUSE_DBOTA_OWN_CHECKING &&
+        s_own_state != MUSE_DBOTA_OWN_STAGED &&
+        s_update_state != MUSE_DBOTA_CHECKING) {
+        button(c, "Check for Muse update", ACT_OWN_CHECK);
+    }
+    if (muse_dualboot_ota_discardable()) {
+        button(c, s_discard_armed_us ? "Tap again to discard staged update"
+                                     : "Discard staged update",
+               ACT_DISCARD_UPDATE);
     }
 #endif
     char text[160];

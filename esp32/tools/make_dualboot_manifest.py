@@ -5,8 +5,10 @@
 
 CI (dev-build.yml) runs this over the published app .bin so a device can
 verify a staged download by size + SHA-256 and check project/slot/table
-before the neighbour firmware writes it. Signature stays null until the
-signing phase; integrity is SHA-256 over TLS from GitHub, as designed.
+before the neighbour firmware writes it. When OTA_SIGNING_KEY is in the
+environment (Actions secret: base64 Ed25519 seed or PEM), the manifest
+is signed (phase 4, tools/ed25519_sign.py); without it signature stays
+null and devices accept it with a log line, as designed.
 """
 
 from __future__ import annotations
@@ -14,7 +16,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import ed25519_sign
 
 
 def manifest(bin_path: pathlib.Path, commit: str, built_at: str) -> dict:
@@ -45,7 +52,21 @@ def main() -> None:
     args = ap.parse_args()
     if len(args.commit) != 40 or any(c not in "0123456789abcdef" for c in args.commit):
         ap.error("--commit must be a full lowercase SHA")
-    args.out.write_text(json.dumps(manifest(args.bin, args.commit, args.built_at), indent=2) + "\n")
+    m = manifest(args.bin, args.commit, args.built_at)
+    secret = os.environ.get("OTA_SIGNING_KEY", "").strip()
+    if secret:
+        m = ed25519_sign.sign_manifest_checked(m, secret)
+        if m["signature"]:
+            print("manifest signed (Ed25519)", file=sys.stderr)
+        else:
+            # Secret does not match the pubkey embedded in the
+            # firmwares: publish unsigned (allow + log on device)
+            # rather than signed-invalid (refused on device).
+            print("WARNING: OTA_SIGNING_KEY does not match embedded "
+                  "pubkey; manifest unsigned", file=sys.stderr)
+    else:
+        print("OTA_SIGNING_KEY not set; manifest unsigned", file=sys.stderr)
+    args.out.write_text(json.dumps(m, indent=2) + "\n")
 
 
 if __name__ == "__main__":

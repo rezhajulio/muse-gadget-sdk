@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Rezha Julio
 # SPDX-License-Identifier: Apache-2.0
-"""Host tests for the staged dual-boot OTA guard and release manifest.
+"""Host tests for staged dual-boot OTA phases 1-4.
 
 The guard (components/muse_restart/include/muse_dualboot_ota_core.h) is
 the only path that may write the neighbour slot; every mismatch must
@@ -130,9 +130,13 @@ class ManifestToolTest(unittest.TestCase):
             blob.write_bytes(b"\xe9fake-image" * 100)
             out = td / "manifest.json"
             commit = "a" * 40
+            import os
+            env = {k: v for k, v in os.environ.items()
+                   if k != "OTA_SIGNING_KEY"}
             subprocess.run([sys.executable, str(MANIFEST_TOOL), str(blob),
                             "--commit", commit, "--built-at", "2026-12-21T04:00:00Z",
-                            "--out", str(out)], check=True, capture_output=True, text=True)
+                            "--out", str(out)], check=True, capture_output=True,
+                           text=True, env=env)
             m = json.loads(out.read_text())
             self.assertEqual(m, {
                 "schema": 1, "project": "muse-gadget",
@@ -158,9 +162,15 @@ class DataSafetySourceTest(unittest.TestCase):
         self.assertNotIn("format_if_mount_failed = true", self.board)
 
     def test_only_own_manifest_unlinked(self):
+        # Every unlink target is the manifest or a path buffer built
+        # under .dualboot-ota/ (ota_*_path); never a user file.
         for line in self.writer.splitlines():
             if "unlink(" in line or "remove(" in line:
-                self.assertIn("MANIFEST_PATH", line, line)
+                self.assertTrue(
+                    any(tok in line for tok in
+                        ("MANIFEST_PATH", "ota_part_path", "ota_asset_path",
+                         "ota_rollback_path", "ota_prune_path")),
+                    line)
 
     def test_no_data_partition_writes(self):
         for forbidden in ("nvs_flash_erase", "esp_partition_erase_range",
@@ -396,6 +406,266 @@ int main(int argc, char **argv) {
             self.assertIn("manifest 102", run.stdout)
             self.assertIn("asset 10000", run.stdout)
             self.assertEqual((td / "out.bin").read_bytes(), asset)
+
+
+
+class Phase234CoreTest(unittest.TestCase):
+    """Pure decisions: canonical string, base64, offer/health."""
+
+    HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include "muse_dualboot_ota_core.h"
+int main(void) {
+    muse_dbota_manifest_fields_t f = {
+        .schema = 1, .project = "muse-gadget",
+        .repo = "rezhajulio/muse-gadget-sdk", .branch = "dev",
+        .commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        .short_ = "aaaaaaa", .built_at = "2026-12-21T00:00:00Z",
+        .asset = "x.bin", .size = 3,
+        .sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        .slot = "app1", .min_table = "v3",
+    };
+    char buf[640];
+    int n = muse_dbota_canonical(&f, buf, sizeof(buf));
+    printf("canonical %d %s\n", n, buf);
+    f.project = "a|b";
+    printf("canonical_pipe %d\n", muse_dbota_canonical(&f, buf, sizeof(buf)));
+    f.project = "muse-gadget"; f.repo = "";
+    printf("canonical_empty %d\n", muse_dbota_canonical(&f, buf, sizeof(buf)));
+    uint8_t out[64];
+    /* 64 zero bytes base64 */
+    printf("b64_sig %d %d\n", muse_dbota_b64_decode(
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        out, sizeof(out)), out[0] + out[63]);
+    printf("b64_bad %d\n", muse_dbota_b64_decode("not!base64", out, sizeof(out)));
+    printf("b64_short %d\n", muse_dbota_b64_decode("AAA", out, sizeof(out)));
+    printf("b64_pad_mid %d\n", muse_dbota_b64_decode("AA=A", out, sizeof(out)));
+    printf("match_full %d\n", muse_dbota_commit_matches(
+        "44c2b7f000000000000000000000000000000000", "44c2b7f"));
+    printf("match_unknown %d\n", muse_dbota_commit_matches("unknown", "unknown"));
+    printf("match_short %d\n", muse_dbota_commit_matches("abc", "abc"));
+    printf("offer_same %d\n", muse_dbota_offer_decide(
+        "aaaaaaa1", "2026-12-21T00:00:00Z", "aaaaaaa1", "2026-12-22T00:00:00Z", ""));
+    printf("offer_newer %d\n", muse_dbota_offer_decide(
+        "aaaaaaa1", "2026-12-21T00:00:00Z", "bbbbbbb2", "2026-12-22T00:00:00Z", ""));
+    printf("offer_older %d\n", muse_dbota_offer_decide(
+        "aaaaaaa1", "2026-12-22T00:00:00Z", "bbbbbbb2", "2026-12-21T00:00:00Z", ""));
+    printf("offer_applied %d\n", muse_dbota_offer_decide(
+        "aaaaaaa1", "2026-12-21T00:00:00Z", "bbbbbbb2", "2026-12-22T00:00:00Z",
+        "bbbbbbb2"));
+    printf("offer_unknown_date %d\n", muse_dbota_offer_decide(
+        "aaaaaaa1", "unknown", "bbbbbbb2", "2026-12-22T00:00:00Z", ""));
+    printf("health_confirm %d\n", muse_dbota_health_decide(
+        "written", "bbbbbbb200000000000000000000000000000000", "bbbbbbb2"));
+    printf("health_mismatch %d\n", muse_dbota_health_decide(
+        "written", "bbbbbbb2", "aaaaaaa1"));
+    printf("health_staged %d\n", muse_dbota_health_decide(
+        "staged", "bbbbbbb2", "bbbbbbb2"));
+    return 0;
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        td = pathlib.Path(cls.tmp.name)
+        (td / "harness.c").write_text(cls.HARNESS)
+        subprocess.run(
+            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+             f"-I{CORE.parent}", str(td / "harness.c"), "-o", str(td / "harness")],
+            check=True, capture_output=True, text=True)
+        out = subprocess.run([str(td / "harness")], check=True,
+                             capture_output=True, text=True).stdout
+        cls.lines = dict(line.split(" ", 1) for line in out.splitlines())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_canonical(self):
+        n, s = self.lines["canonical"].split(" ", 1)
+        self.assertEqual(s, "1|muse-gadget|rezhajulio/muse-gadget-sdk|dev|"
+                            + "a" * 40 + "|aaaaaaa|2026-12-21T00:00:00Z|x.bin|3|"
+                            + "b" * 64 + "|app1|v3")
+        self.assertEqual(int(n), len(s))
+        self.assertEqual(self.lines["canonical_pipe"], "-1")
+        self.assertEqual(self.lines["canonical_empty"], "-1")
+
+    def test_b64(self):
+        self.assertEqual(self.lines["b64_sig"], "64 0")
+        self.assertEqual(self.lines["b64_bad"], "-1")
+        self.assertEqual(self.lines["b64_short"], "-1")
+        self.assertEqual(self.lines["b64_pad_mid"], "-1")
+
+    def test_offer_and_health(self):
+        # NONE=0, NEWER=1, OLDER=2; health NONE=0 CONFIRM=1 MISMATCH=2
+        self.assertEqual(self.lines["match_full"], "1")
+        self.assertEqual(self.lines["match_unknown"], "0")
+        self.assertEqual(self.lines["match_short"], "0")
+        self.assertEqual(self.lines["offer_same"], "0")
+        self.assertEqual(self.lines["offer_newer"], "1")
+        self.assertEqual(self.lines["offer_older"], "2")
+        self.assertEqual(self.lines["offer_applied"], "0")
+        self.assertEqual(self.lines["offer_unknown_date"], "2")
+        self.assertEqual(self.lines["health_confirm"], "1")
+        self.assertEqual(self.lines["health_mismatch"], "2")
+        self.assertEqual(self.lines["health_staged"], "0")
+
+
+class Ed25519VerifyTest(unittest.TestCase):
+    """Device verifier against RFC 8032 and a canonical-string vector
+    cross-checked with OpenSSL when the vector was generated."""
+
+    def test_verify(self):
+        muse_dir = ROOT / "components/muse"
+        harness = r"""
+#include <stdio.h>
+#include <string.h>
+#include <openssl/sha.h>
+#include "muse_ed25519.h"
+static void sha512(void *ctx, const uint8_t *d, size_t n, uint8_t out[64]) {
+    (void)ctx; SHA512(d, n, out);
+}
+static void unhex(const char *s, uint8_t *out) {
+    for (int i = 0; s[2*i]; i++) { unsigned v; sscanf(s+2*i, "%2x", &v); out[i] = v; }
+}
+int main(void) {
+    uint8_t pub[32], sig[64];
+    unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", pub);
+    unhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+          "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", sig);
+    printf("rfc1 %d\n", muse_ed25519_verify(pub, sig, NULL, 0, sha512, NULL));
+    sig[10] ^= 1;
+    printf("tampered %d\n", muse_ed25519_verify(pub, sig, NULL, 0, sha512, NULL));
+    unhex("487f251ef0c6b4d2234d02b64f4631d91bbc4d5eb012a1cc50f0c6e3afc57dc0", pub);
+    unhex("535deded7fc52bd19d75cd7dba1e80b70d8be583c1c54999ad42fc16ac75ee2"
+          "fe5d0b2a542a99afa5c89c27bfd98e36b9cac530188375a7fdfdef77ec5dc750c", sig);
+    const char *msg = "1|muse-gadget|rezhajulio/muse-gadget-sdk|dev|abc|abc|"
+                      "2026-12-21T00:00:00Z|x.bin|123|ff|app1|v3";
+    printf("canon %d\n", muse_ed25519_verify(pub, sig, (const uint8_t *)msg,
+                                             strlen(msg), sha512, NULL));
+    printf("wrongmsg %d\n", muse_ed25519_verify(pub, sig,
+                                                (const uint8_t *)"x", 1, sha512, NULL));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            (td / "harness.c").write_text(harness)
+            subprocess.run(
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                 f"-I{muse_dir}", str(td / "harness.c"),
+                 str(muse_dir / "muse_ed25519.c"), "-lcrypto",
+                 "-o", str(td / "harness")],
+                check=True, capture_output=True, text=True)
+            out = subprocess.run([str(td / "harness")], check=True,
+                                 capture_output=True, text=True).stdout
+        self.assertIn("rfc1 1", out)
+        self.assertIn("tampered 0", out)
+        self.assertIn("canon 1", out)
+        self.assertIn("wrongmsg 0", out)
+
+
+class SigningTest(unittest.TestCase):
+    """CI signer: RFC vector, canonical parity with the C core, and
+    the wrong-key -> unsigned transition guard."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import ed25519_sign
+        cls.ed = ed25519_sign
+
+    def test_rfc8032(self):
+        seed = bytes.fromhex(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        self.assertEqual(self.ed.public_key(seed).hex(),
+                         "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        self.assertEqual(self.ed.sign(seed, b"").hex(),
+                         "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+                         "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+
+    def test_canonical_and_checked_signing(self):
+        import base64
+        m = {"schema": 1, "project": "muse-gadget",
+             "repo": "rezhajulio/muse-gadget-sdk", "branch": "dev",
+             "commit": "a" * 40, "short": "aaaaaaa",
+             "built_at": "2026-12-21T00:00:00Z", "asset": "x.bin",
+             "size": 3, "sha256": "b" * 64, "slot": "app1",
+             "min_table": "v3", "signature": None}
+        self.assertEqual(
+            self.ed.canonical(m),
+            ("1|muse-gadget|rezhajulio/muse-gadget-sdk|dev|" + "a" * 40
+             + "|aaaaaaa|2026-12-21T00:00:00Z|x.bin|3|" + "b" * 64
+             + "|app1|v3").encode())
+        seed = bytes.fromhex(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        secret = base64.b64encode(seed).decode()
+        # This seed is not the embedded OTA key: checked signing must
+        # publish unsigned, never signed-invalid.
+        self.assertIsNone(self.ed.sign_manifest_checked(m, secret)["signature"])
+        signed = self.ed.sign_manifest(m, secret)
+        sig = base64.b64decode(signed["signature"])
+        self.assertTrue(self.ed.verify(self.ed.public_key(seed), sig,
+                                       self.ed.canonical(m)))
+        self.assertFalse(self.ed.verify(self.ed.public_key(seed), sig, b"x"))
+
+    def test_manifest_tool_signs_with_env(self):
+        import base64
+        import os
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            blob = td / "muse-sticky-dualboot-abc1234.bin"
+            blob.write_bytes(b"\xe9fake" * 10)
+            out = td / "manifest.json"
+            env = {**os.environ,
+                   "OTA_SIGNING_KEY": base64.b64encode(b"\x01" * 32).decode()}
+            subprocess.run([sys.executable, str(MANIFEST_TOOL), str(blob),
+                            "--commit", "a" * 40,
+                            "--built-at", "2026-12-21T04:00:00Z",
+                            "--out", str(out)],
+                           check=True, capture_output=True, text=True, env=env)
+            # Wrong key for the embedded pubkey: unsigned, not invalid.
+            self.assertIsNone(json.loads(out.read_text())["signature"])
+
+
+class Phase234SourceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.writer = WRITER.read_text()
+
+    def test_embedded_pubkey(self):
+        self.assertIn("0x9b, 0x70, 0xc7, 0xca", self.writer)
+        tools = (ROOT / "tools/ed25519_sign.py").read_text()
+        self.assertIn("9b70c7ca3a3b31927e7726c67e7a10c63e67f41af87b3ed516e7c56706df4710",
+                      tools)
+
+    def test_signature_policy(self):
+        self.assertIn("SIG_INVALID", self.writer)
+        self.assertIn("unsigned; accepting", self.writer)
+        self.assertIn("manifest signature invalid", self.writer)
+
+    def test_exfat_never_written_for_staging(self):
+        self.assertIn("read-only in Muse and cannot stage it", self.writer)
+        self.assertIn("Use a FAT32", self.writer)
+        # No raw sector writes anywhere in the OTA module.
+        self.assertNotIn("sd_write_sectors", self.writer)
+        self.assertNotIn("sdmmc_write", self.writer)
+
+    def test_own_check_manual_https(self):
+        self.assertIn("releases/download/dev-latest/manifest.json", self.writer)
+        self.assertIn("esp_crt_bundle_attach", self.writer)
+        self.assertIn("refusing redirect", self.writer)
+
+    def test_unlinks_stay_inside_ota_dir(self):
+        for line in self.writer.splitlines():
+            if "unlink(" in line:
+                self.assertTrue(
+                    any(tok in line for tok in
+                        ("MANIFEST_PATH", "ota_part_path", "ota_asset_path",
+                         "ota_rollback_path", "ota_prune_path")),
+                    line)
 
 
 if __name__ == "__main__":

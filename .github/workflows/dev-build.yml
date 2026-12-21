@@ -103,6 +103,10 @@ jobs:
           idf.py -B build-sticky-dualboot build
 
       - name: Stage artifact
+        env:
+          # Phase 4: Ed25519 manifest signing. Absent secret -> unsigned
+          # manifest (signature null), which devices accept with a log.
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
           short="${GITHUB_SHA::7}"
           mkdir -p out
