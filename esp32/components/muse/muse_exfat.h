@@ -58,7 +58,8 @@ typedef struct {
 
 typedef struct {
     uint32_t first_cluster;
-    uint64_t size;
+    uint64_t size;        /* DataLength */
+    uint64_t valid_size;  /* ValidDataLength; initialized bytes */
     bool contiguous;   /* stream extension NoFatChain flag */
     bool is_dir;
 } muse_exfat_file_t;

@@ -612,11 +612,32 @@ static void check_worker(void *arg)
             uint32_t asset_size = 0;
             uint16_t chip = 0;
             char image_project[32] = "";
-            if (!staged_size(&m, &asset_size) || asset_size != m.size ||
-                !image_header(&m, &chip, image_project, sizeof(image_project)) ||
+            bool size_found = staged_size(&m, &asset_size);
+            bool header_ok = size_found &&
+                             image_header(&m, &chip, image_project, sizeof(image_project));
+            ESP_LOGI(TAG,
+                     "staged check: manifest commit=%s asset=%s size=%lu sha=%.12s "
+                     "exfat=%d asset_found=%d asset_size=%lu header_ok=%d chip=%u "
+                     "image_project='%s' manifest_project='%s'",
+                     m.commit_short, m.asset, (unsigned long)m.size, m.sha256,
+                     s_exfat ? 1 : 0, size_found ? 1 : 0,
+                     (unsigned long)asset_size, header_ok ? 1 : 0, chip,
+                     image_project, m.project);
+            if (!size_found || asset_size != m.size || !header_ok ||
                 strcmp(image_project, m.project) != 0) {
+                ESP_LOGW(TAG,
+                         "staged mismatch reason: %s (manifest_size=%lu asset_size=%lu "
+                         "image_project='%s' manifest_project='%s'); re-stage from "
+                         "CrossPlay to clear a stale staged update",
+                         !size_found ? "asset not found"
+                         : asset_size != m.size ? "size"
+                         : !header_ok ? "image header"
+                                      : "project",
+                         (unsigned long)m.size, (unsigned long)asset_size,
+                         image_project, m.project);
                 set_status(MUSE_DBOTA_FAILED,
-                           "Staged update does not match its manifest; not applying.");
+                           "Staged update does not match its manifest; not applying. "
+                           "Re-stage it from CrossPlay.");
             } else {
                 char msg[160];
                 snprintf(msg, sizeof(msg),

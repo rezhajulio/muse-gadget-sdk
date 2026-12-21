@@ -199,8 +199,15 @@ static void find_entry(find_ctx_t *c, const uint8_t *e)
     if (type == 0xC0) {   /* stream extension */
         c->have_stream = true;
         c->pending.contiguous = (e[1] & 0x02) != 0;
+        c->pending.valid_size = rd64(e + 8);
         c->pending.first_cluster = rd32(e + 20);
         c->pending.size = rd64(e + 24);
+        /* Some writers leave DataLength at the allocated length and put
+         * the real file length in ValidDataLength. The staged image is
+         * only the initialized bytes; never stream past them. */
+        if (c->pending.valid_size && c->pending.valid_size < c->pending.size) {
+            c->pending.size = c->pending.valid_size;
+        }
         c->pending.is_dir = c->pending_dir;
     } else if (type == 0xC1) {   /* file name: 15 UTF-16LE chars */
         for (int i = 0; i < 15; i++) {
