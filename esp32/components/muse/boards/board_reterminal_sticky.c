@@ -270,7 +270,7 @@ static esp_err_t sd_mount(void)
     if (!gpio_get_level(GPIO_NUM_11)) {   /* card detect, active low */
         sdmmc_host_t host = SDSPI_HOST_DEFAULT();
         host.slot = SPI2_HOST;
-        host.max_freq_khz = 20000;
+        host.max_freq_khz = 10000;   /* shared panel bus: vendor-conservative clock */
         sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
         slot.host_id = SPI2_HOST;
         slot.gpio_cs = GPIO_NUM_8;

@@ -102,6 +102,7 @@ static EInkDisplay s_display(0, 0, 0, 0, 0, 0);   /* pins come from FreeInk's bo
 static freeink::ui::DisplayTarget *s_target;
 static TaskHandle_t s_task, s_touch_task;
 static std::atomic<bool> s_ready{}, s_paused{}, s_dark{}, s_draw_now{}, s_want_face{};
+static SemaphoreHandle_t s_pause_ack;   /* ui_task: paused, panel bus is free */
 static std::atomic<bool> s_face_active{true}, s_image_shown{};
 static int s_fast_count;
 static std::atomic<bool> s_need_clean{true};
@@ -1042,7 +1043,13 @@ static void ui_task(void *arg)
         /* Asleep, a button wakes Muse without telling this task: look again
          * every 200 ms. Paused, display_pause(false) notifies. */
         ulTaskNotifyTake(pdTRUE, s_paused ? portMAX_DELAY : s_dark ? pdMS_TO_TICKS(200) : wait);
-        if (s_paused) continue;
+        if (s_paused) {
+            /* Acknowledge once, then sleep until unpaused: whoever paused
+             * (the SD worker, sharing the panel SPI bus) may proceed. */
+            if (s_pause_ack) xSemaphoreGive(s_pause_ack);
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
         float now = (float)esp_timer_get_time() / 1e6f;
 
         /* Asleep: one clean refresh of what's showing, then nothing until awake. */
@@ -1203,6 +1210,7 @@ extern "C" esp_err_t muse_ui_start(void)
 
     s_art = (uint8_t *)heap_caps_malloc((size_t)(MUSE_PX_W * 5 + 7) / 8 * MUSE_PX_W * 5, MALLOC_CAP_SPIRAM);
     s_art_rows = (uint16_t *)heap_caps_malloc((size_t)MUSE_PX_W * 5 * ART_STRIP * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    s_pause_ack = xSemaphoreCreateBinary();
     s_image_mutex = xSemaphoreCreateMutex();
     s_touch_lock = xSemaphoreCreateMutex();
     s_touch_q = xQueueCreate(32, sizeof(TouchEvent));
@@ -1235,9 +1243,18 @@ extern "C" esp_err_t muse_ui_start(void)
 
 extern "C" void muse_eink_display_pause(bool pause)
 {
-    s_paused = pause;
-    if (!pause) {
+    bool was_paused = s_paused.exchange(pause);
+    if (pause && !was_paused) {
+        /* Wait until ui_task has finished any in-flight present and is
+         * parked: the caller (SD on the shared panel SPI bus) must not
+         * run concurrently with a panel refresh. Bounded so a wedged
+         * UI cannot hang the caller forever. Never call from ui_task. */
+        if (s_task) xTaskNotifyGive(s_task);
+        if (s_pause_ack) xSemaphoreTake(s_pause_ack, pdMS_TO_TICKS(10000));
+    } else if (was_paused) {
+        if (s_task) xTaskNotifyGive(s_task);
         if (s_touch_task) xTaskNotifyGive(s_touch_task);
+        request_clean_refresh();
         request_draw();
     }
 }

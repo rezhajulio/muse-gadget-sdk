@@ -118,6 +118,20 @@ bool muse_dualboot_ota_busy(void)
     return busy;
 }
 
+/* The SD card shares the panel's SPI bus. Panel refreshes and SD
+ * traffic running concurrently garble the panel and wedge the UI on
+ * hardware, so SD work runs with the display paused (pause waits for
+ * any in-flight refresh to finish). The screen keeps showing the last
+ * frame; unpausing redraws with a full refresh. */
+static void display_pause_for_sd(void)
+{
+    if (muse_board->display_pause) muse_board->display_pause(true);
+}
+static void display_resume(void)
+{
+    if (muse_board->display_pause) muse_board->display_pause(false);
+}
+
 /* ─── Manifest ──────────────────────────────────────────────────────────── */
 
 static bool json_str(const cJSON *root, const char *key, char *dst, size_t cap)
@@ -356,6 +370,8 @@ static bool classify(const manifest_t *m, const esp_partition_t *foreign,
 static void check_worker(void *arg)
 {
     (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(400));   /* let "Checking..." draw first */
+    display_pause_for_sd();
     bool mounted = muse_board->sd_mount && muse_board->sd_mount() == ESP_OK;
     if (!mounted) {
         set_status(MUSE_DBOTA_UNAVAILABLE,
@@ -400,6 +416,7 @@ static void check_worker(void *arg)
         unlock();
         if (mounted && muse_board->sd_unmount) muse_board->sd_unmount();
     }
+    display_resume();
     lock();
     s_worker = false;
     unlock();
@@ -421,7 +438,7 @@ void muse_dualboot_ota_screen_enter(void)
              muse_build_commit(), muse_build_date());
     if (spawn) {
         set_status(MUSE_DBOTA_CHECKING, "Checking SD card for a staged update...");
-        if (xTaskCreate(check_worker, "dbota_check", 8192, NULL, 4, NULL) != pdPASS) {
+        if (xTaskCreate(check_worker, "dbota_check", 12288, NULL, 4, NULL) != pdPASS) {
             lock();
             s_worker = false;
             unlock();
@@ -483,6 +500,8 @@ static void fail_apply(const char *reason, int attempts)
 static void apply_worker(void *arg)
 {
     (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(600));   /* let the busy note draw first */
+    display_pause_for_sd();
     bool mounted = muse_board->sd_mount && muse_board->sd_mount() == ESP_OK;
     if (!mounted) {
         set_status(MUSE_DBOTA_UNAVAILABLE, "SD card unavailable; nothing was erased.");
@@ -642,6 +661,7 @@ static void apply_worker(void *arg)
 unmount:
     if (muse_board->sd_unmount) muse_board->sd_unmount();
 done:
+    display_resume();
     lock();
     s_worker = false;
     unlock();
@@ -657,7 +677,7 @@ bool muse_dualboot_ota_apply(void)
     if (!ok) return false;
     set_status(MUSE_DBOTA_BUSY, "Verifying staged update...");
     set_progress(0);
-    if (xTaskCreate(apply_worker, "dbota_apply", 8192, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(apply_worker, "dbota_apply", 12288, NULL, 4, NULL) != pdPASS) {
         lock();
         s_worker = false;
         unlock();
