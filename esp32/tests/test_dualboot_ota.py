@@ -434,10 +434,12 @@ int main(void) {
     f.project = "muse-gadget"; f.repo = "";
     printf("canonical_empty %d\n", muse_dbota_canonical(&f, buf, sizeof(buf)));
     uint8_t out[64];
-    /* 64 zero bytes base64 */
-    printf("b64_sig %d %d\n", muse_dbota_b64_decode(
+    /* 64 zero bytes base64. Decode before reading out[]: printf
+     * argument evaluation order is unspecified. */
+    int b64_n = muse_dbota_b64_decode(
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
-        out, sizeof(out)), out[0] + out[63]);
+        out, sizeof(out));
+    printf("b64_sig %d %d\n", b64_n, out[0] + out[63]);
     printf("b64_bad %d\n", muse_dbota_b64_decode("not!base64", out, sizeof(out)));
     printf("b64_short %d\n", muse_dbota_b64_decode("AAA", out, sizeof(out)));
     printf("b64_pad_mid %d\n", muse_dbota_b64_decode("AA=A", out, sizeof(out)));
@@ -451,6 +453,36 @@ int main(void) {
         "written", "bbbbbbb2", "aaaaaaa1"));
     printf("health_staged %d\n", muse_dbota_health_decide(
         "staged", "bbbbbbb2", "bbbbbbb2"));
+    /* CrossPlay stages Muse at the fixed SD name while the signed
+     * manifest asset stays versioned: health-confirm/archive must
+     * accept muse-sticky-dualboot-<short>.bin for that short. */
+    printf("versioned_ok %d %s\n", muse_dbota_muse_asset_is_versioned(
+        "muse-sticky-dualboot-abc1234.bin", "abc1234"),
+        muse_dbota_muse_archive_fallback_asset(
+            "muse-sticky-dualboot-abc1234.bin", "abc1234"));
+    printf("versioned_wrong_short %d %d\n", muse_dbota_muse_asset_is_versioned(
+        "muse-sticky-dualboot-abc1234.bin", "def5678"),
+        muse_dbota_muse_archive_fallback_asset(
+            "muse-sticky-dualboot-abc1234.bin", "def5678") != NULL);
+    printf("fixed_no_fallback %d %d\n", muse_dbota_muse_asset_is_versioned(
+        "muse-sticky-dualboot.bin", "abc1234"),
+        muse_dbota_muse_archive_fallback_asset(
+            "muse-sticky-dualboot.bin", "abc1234") != NULL);
+    printf("versioned_bad_spellings %d%d%d%d\n",
+        muse_dbota_muse_asset_is_versioned(
+            "muse-sticky-dualboot-ABC1234.bin", "ABC1234"),
+        muse_dbota_muse_asset_is_versioned(
+            "muse-sticky-dualboot-abc12345.bin", "abc1234"),
+        muse_dbota_muse_asset_is_versioned(
+            "muse-sticky-dualboot-abc123.bin", "abc123"),
+        muse_dbota_muse_asset_is_versioned(
+            "../muse-sticky-dualboot-abc1234.bin", "abc1234"));
+    printf("versioned_null %d %d\n", muse_dbota_muse_asset_is_versioned(
+        NULL, "abc1234"),
+        muse_dbota_muse_archive_fallback_asset(NULL, NULL) != NULL);
+    /* The versioned spelling is also a plain staged basename. */
+    printf("versioned_basename_ok %d\n", muse_dualboot_ota_asset_name_ok(
+        "muse-sticky-dualboot-abc1234.bin"));
     return 0;
 }
 """
@@ -495,6 +527,17 @@ int main(void) {
         self.assertEqual(self.lines["health_confirm"], "1")
         self.assertEqual(self.lines["health_mismatch"], "2")
         self.assertEqual(self.lines["health_staged"], "0")
+
+    def test_versioned_muse_asset_fixed_staging_name(self):
+        # Written manifest asset muse-sticky-dualboot-<short>.bin,
+        # staged file at fixed muse-sticky-dualboot.bin.
+        self.assertEqual(self.lines["versioned_ok"],
+                         "1 muse-sticky-dualboot.bin")
+        self.assertEqual(self.lines["versioned_wrong_short"], "0 0")
+        self.assertEqual(self.lines["fixed_no_fallback"], "0 0")
+        self.assertEqual(self.lines["versioned_bad_spellings"], "0000")
+        self.assertEqual(self.lines["versioned_null"], "0 0")
+        self.assertEqual(self.lines["versioned_basename_ok"], "1")
 
 
 class Ed25519VerifyTest(unittest.TestCase):
@@ -652,6 +695,23 @@ class HealthSignatureSourceTest(unittest.TestCase):
         # No raw sector writes anywhere in the OTA module.
         self.assertNotIn("sd_write_sectors", self.writer)
         self.assertNotIn("sdmmc_write", self.writer)
+
+    def test_archive_accepts_versioned_asset_fixed_file(self):
+        # CrossPlay stages Muse at muse-sticky-dualboot.bin but the
+        # signed manifest asset is muse-sticky-dualboot-<short>.bin:
+        # archive must try the fixed fallback name, and only move a
+        # file matching the manifest size + SHA-256.
+        archive = self.writer.split(
+            "static bool archive_muse_rollback", 1)[1].split(
+            "/* Muse update confirmed healthy", 1)[0]
+        self.assertIn("muse_dbota_muse_archive_fallback_asset", archive)
+        self.assertIn("file_sha256_hex(ota_asset_path, m->size, hex)",
+                      archive)
+        self.assertIn("strcasecmp(hex, m->sha256)", archive)
+        # Health-confirm itself keys on state + commit, not the
+        # asset spelling.
+        self.assertIn("muse_dbota_health_decide(m->state, m->commit",
+                      self.writer)
 
     def test_unlinks_stay_inside_ota_dir(self):
         for line in self.writer.splitlines():

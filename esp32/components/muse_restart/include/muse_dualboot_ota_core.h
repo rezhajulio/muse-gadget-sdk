@@ -225,6 +225,45 @@ static inline bool muse_dbota_commit_matches(const char *a, const char *b)
     return strncmp(a, b, n) == 0;
 }
 
+/* CrossPlay stages a Muse update at this fixed SD path, while the
+ * SD manifest keeps the signed release asset name verbatim
+ * (muse-sticky-dualboot-<short>.bin): rewriting a signed field to
+ * the fixed spelling would break the Ed25519 signature. So a
+ * written/confirmed Muse manifest may name the versioned asset
+ * while the staged file on the card is the fixed name; the
+ * health-confirm/archive path must accept both spellings for the
+ * same build (the archive still hash-verifies the file it moves). */
+#define MUSE_DBOTA_MUSE_FIXED_ASSET "muse-sticky-dualboot.bin"
+
+/* True only for the exact versioned release spelling for this
+ * manifest's short commit: muse-sticky-dualboot-<short>.bin with a
+ * 7-char lowercase-hex short, matching CrossPlay's staging rule. */
+static inline bool muse_dbota_muse_asset_is_versioned(const char *asset,
+                                                      const char *short_)
+{
+    static const char prefix[] = "muse-sticky-dualboot-";
+    if (!asset || !short_ || strlen(short_) != 7) return false;
+    for (size_t i = 0; i < 7; i++) {
+        char c = short_[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return strncmp(asset, prefix, sizeof(prefix) - 1) == 0 &&
+           strncmp(asset + sizeof(prefix) - 1, short_, 7) == 0 &&
+           strcmp(asset + sizeof(prefix) - 1 + 7, ".bin") == 0;
+}
+
+/* Fallback staged-file name to try when the manifest asset itself
+ * is not on the card: the fixed staging name for a versioned
+ * manifest asset, NULL otherwise (fixed/other names have no
+ * second spelling). */
+static inline const char *muse_dbota_muse_archive_fallback_asset(
+    const char *asset, const char *short_)
+{
+    return muse_dbota_muse_asset_is_versioned(asset, short_)
+               ? MUSE_DBOTA_MUSE_FIXED_ASSET
+               : NULL;
+}
+
 typedef enum {
     MUSE_DBOTA_HEALTH_NONE = 0,  /* not a written Muse update */
     MUSE_DBOTA_HEALTH_CONFIRM,   /* written + running commit matches */

@@ -1168,26 +1168,91 @@ static bool manifest_is_stale(const manifest_t *m)
     return now / 86400 - staged > 7;
 }
 
+/* SHA-256 of a FAT file of exactly expect_size bytes, hex out. */
+static bool file_sha256_hex(const char *path, uint32_t expect_size,
+                            char hex_out[65])
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    sha256_stream_t ctx;
+    sha256_begin(&ctx);
+    uint32_t done = 0;
+    size_t n;
+    bool ok = true;
+    while ((n = fread(s_chunk, 1, sizeof(s_chunk), fp)) > 0) {
+        sha256_add(&ctx, s_chunk, n);
+        done += (uint32_t)n;
+        if (done > expect_size) { ok = false; break; }
+    }
+    if (ferror(fp)) ok = false;
+    fclose(fp);
+    uint8_t digest[32];
+    if (!sha256_done(&ctx, digest)) ok = false;
+    if (!ok || done != expect_size) return false;
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        hex_out[i * 2] = hex[digest[i] >> 4];
+        hex_out[i * 2 + 1] = hex[digest[i] & 0xf];
+    }
+    hex_out[64] = 0;
+    return true;
+}
+
 /* FAT only: move the applied Muse .bin into rollback/ as
  * muse-<short>.bin, update rollback.json, keep the last 2. Only
- * paths inside .dualboot-ota/ are touched. */
+ * paths inside .dualboot-ota/ are touched. CrossPlay stages the
+ * file at the fixed name muse-sticky-dualboot.bin while the
+ * manifest keeps the signed versioned asset name
+ * (muse-sticky-dualboot-<short>.bin) verbatim, so try the manifest
+ * asset first, then the fixed staging name; whichever is moved
+ * must match the manifest size + SHA-256, so a stale fixed-name
+ * file from another build is never archived as this commit. */
 static bool archive_muse_rollback(const manifest_t *m)
 {
     if (s_exfat) return false;
     mkdir(OTA_DIR "/rollback", 0777);
     char ota_asset_path[160], ota_rollback_path[192];
-    snprintf(ota_asset_path, sizeof(ota_asset_path), OTA_DIR "/%s", m->asset);
     snprintf(ota_rollback_path, sizeof(ota_rollback_path),
              OTA_DIR "/rollback/muse-%s.bin", m->commit_short);
+    const char *candidates[2] = {
+        m->asset,
+        muse_dbota_muse_archive_fallback_asset(m->asset, m->commit_short),
+    };
     struct stat st;
-    if (stat(ota_asset_path, &st) == 0) {
+    bool archived = false;
+    bool found = false;
+    for (int i = 0; i < 2 && !archived; i++) {
+        if (!candidates[i] ||
+            (i > 0 && strcmp(candidates[i], m->asset) == 0)) {
+            continue;
+        }
+        snprintf(ota_asset_path, sizeof(ota_asset_path), OTA_DIR "/%s",
+                 candidates[i]);
+        if (stat(ota_asset_path, &st) != 0) continue;
+        found = true;
+        char hex[65];
+        if (st.st_size < 0 || (uint64_t)st.st_size != m->size ||
+            !file_sha256_hex(ota_asset_path, m->size, hex) ||
+            strcasecmp(hex, m->sha256) != 0) {
+            ESP_LOGW(TAG,
+                     "rollback archive: %s does not match manifest "
+                     "size/SHA-256; not archiving it as %s",
+                     candidates[i], m->commit_short);
+            continue;
+        }
         unlink(ota_rollback_path);
         if (rename(ota_asset_path, ota_rollback_path) != 0) {
             ESP_LOGW(TAG, "rollback archive rename failed");
             return false;
         }
-    } else if (stat(ota_rollback_path, &st) != 0) {
-        ESP_LOGW(TAG, "rollback archive: staged .bin already gone");
+        archived = true;
+    }
+    if (!archived && (found || stat(ota_rollback_path, &st) != 0)) {
+        /* A present-but-mismatched staged file, or no staged file
+         * and no earlier archive: keep the manifest so the state
+         * stays visible instead of silently dropping it. */
+        ESP_LOGW(TAG, "rollback archive: staged .bin %s",
+                 found ? "mismatched" : "already gone");
         return false;
     }
     /* rollback.json: merge our entry, preserve the neighbour's. */
