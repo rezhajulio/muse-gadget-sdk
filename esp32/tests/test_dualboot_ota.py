@@ -409,8 +409,8 @@ int main(int argc, char **argv) {
 
 
 
-class Phase234CoreTest(unittest.TestCase):
-    """Pure decisions: canonical string, base64, offer/health."""
+class HealthSignatureCoreTest(unittest.TestCase):
+    """Pure decisions: canonical string, base64, commit match, health."""
 
     HARNESS = r"""
 #include <stdio.h>
@@ -445,17 +445,6 @@ int main(void) {
         "44c2b7f000000000000000000000000000000000", "44c2b7f"));
     printf("match_unknown %d\n", muse_dbota_commit_matches("unknown", "unknown"));
     printf("match_short %d\n", muse_dbota_commit_matches("abc", "abc"));
-    printf("offer_same %d\n", muse_dbota_offer_decide(
-        "aaaaaaa1", "2026-12-21T00:00:00Z", "aaaaaaa1", "2026-12-22T00:00:00Z", ""));
-    printf("offer_newer %d\n", muse_dbota_offer_decide(
-        "aaaaaaa1", "2026-12-21T00:00:00Z", "bbbbbbb2", "2026-12-22T00:00:00Z", ""));
-    printf("offer_older %d\n", muse_dbota_offer_decide(
-        "aaaaaaa1", "2026-12-22T00:00:00Z", "bbbbbbb2", "2026-12-21T00:00:00Z", ""));
-    printf("offer_applied %d\n", muse_dbota_offer_decide(
-        "aaaaaaa1", "2026-12-21T00:00:00Z", "bbbbbbb2", "2026-12-22T00:00:00Z",
-        "bbbbbbb2"));
-    printf("offer_unknown_date %d\n", muse_dbota_offer_decide(
-        "aaaaaaa1", "unknown", "bbbbbbb2", "2026-12-22T00:00:00Z", ""));
     printf("health_confirm %d\n", muse_dbota_health_decide(
         "written", "bbbbbbb200000000000000000000000000000000", "bbbbbbb2"));
     printf("health_mismatch %d\n", muse_dbota_health_decide(
@@ -498,16 +487,11 @@ int main(void) {
         self.assertEqual(self.lines["b64_short"], "-1")
         self.assertEqual(self.lines["b64_pad_mid"], "-1")
 
-    def test_offer_and_health(self):
-        # NONE=0, NEWER=1, OLDER=2; health NONE=0 CONFIRM=1 MISMATCH=2
+    def test_commit_match_and_health(self):
+        # health NONE=0 CONFIRM=1 MISMATCH=2
         self.assertEqual(self.lines["match_full"], "1")
         self.assertEqual(self.lines["match_unknown"], "0")
         self.assertEqual(self.lines["match_short"], "0")
-        self.assertEqual(self.lines["offer_same"], "0")
-        self.assertEqual(self.lines["offer_newer"], "1")
-        self.assertEqual(self.lines["offer_older"], "2")
-        self.assertEqual(self.lines["offer_applied"], "0")
-        self.assertEqual(self.lines["offer_unknown_date"], "2")
         self.assertEqual(self.lines["health_confirm"], "1")
         self.assertEqual(self.lines["health_mismatch"], "2")
         self.assertEqual(self.lines["health_staged"], "0")
@@ -630,7 +614,7 @@ class SigningTest(unittest.TestCase):
             self.assertIsNone(json.loads(out.read_text())["signature"])
 
 
-class Phase234SourceTest(unittest.TestCase):
+class HealthSignatureSourceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.writer = WRITER.read_text()
@@ -646,17 +630,28 @@ class Phase234SourceTest(unittest.TestCase):
         self.assertIn("unsigned; accepting", self.writer)
         self.assertIn("manifest signature invalid", self.writer)
 
-    def test_exfat_never_written_for_staging(self):
-        self.assertIn("read-only in Muse and cannot stage it", self.writer)
-        self.assertIn("Use a FAT32", self.writer)
+    def test_exfat_read_only_and_no_self_download(self):
+        # Muse never downloads or stages its own update (CrossPlay
+        # does; the exFAT card is read-only in Muse): no HTTPS fetch,
+        # no release URL, no check/download entry points or UI.
+        for forbidden in ("esp_http_client", "esp_crt_bundle_attach",
+                          "releases/download/dev-latest",
+                          "muse_dualboot_ota_own_check",
+                          "muse_dualboot_ota_own_download",
+                          "Check for Muse update",
+                          "Download & stage"):
+            self.assertNotIn(forbidden, self.writer)
+        settings = (ROOT / "components/muse/eink/"
+                    "muse_eink_settings.cpp").read_text()
+        for forbidden in ("Check for Muse update", "Download & stage",
+                          "ACT_OWN_CHECK", "ACT_OWN_DOWNLOAD"):
+            self.assertNotIn(forbidden, settings)
+        # Health confirmation + rollback state stay.
+        self.assertIn("last_applied", self.writer)
+        self.assertIn("health-confirmed", self.writer)
         # No raw sector writes anywhere in the OTA module.
         self.assertNotIn("sd_write_sectors", self.writer)
         self.assertNotIn("sdmmc_write", self.writer)
-
-    def test_own_check_manual_https(self):
-        self.assertIn("releases/download/dev-latest/manifest.json", self.writer)
-        self.assertIn("esp_crt_bundle_attach", self.writer)
-        self.assertIn("refusing redirect", self.writer)
 
     def test_unlinks_stay_inside_ota_dir(self):
         for line in self.writer.splitlines():

@@ -131,13 +131,14 @@ static inline bool muse_dualboot_staged_check_ok(const muse_dualboot_staged_chec
     return why == NULL;
 }
 
-/* ─── Phases 2-4: own-update offer, health, manifest signature ──────────
+/* ─── Health confirmation and manifest signature ────────────────────────
  * Pure decisions shared by the device code and the host tests. The
  * signature protocol is shared with CrossPlay: Ed25519 over the UTF-8
  * canonical string below, signature base64 in the manifest. A present
  * but invalid signature refuses; an absent one is allowed (and logged
  * by the caller) so releases published before the CI secret existed
- * still stage. */
+ * still stage. Muse updates are downloaded/staged by CrossPlay;
+ * Muse only health-confirms one CrossPlay wrote. */
 
 /* Fields of a release manifest, as strings exactly as published.
  * schema/size are rendered decimal. Any NULL/empty field fails. */
@@ -225,35 +226,7 @@ static inline bool muse_dbota_commit_matches(const char *a, const char *b)
 }
 
 typedef enum {
-    MUSE_DBOTA_OFFER_NONE = 0,   /* same commit, or already applied */
-    MUSE_DBOTA_OFFER_NEWER,      /* default: update */
-    MUSE_DBOTA_OFFER_OLDER       /* probable downgrade: default cancel */
-} muse_dbota_offer_t;
-
-/* dev-latest is rolling; ordering is by build date only (ISO 8601 UTC
- * strings compare lexicographically). Unknown dates count as older:
- * the safe default is cancel. last_applied suppresses re-offering a
- * commit this device already confirmed, even if CI republishes it. */
-static inline muse_dbota_offer_t muse_dbota_offer_decide(
-    const char *running_commit, const char *running_built_at,
-    const char *available_commit, const char *available_built_at,
-    const char *last_applied_commit)
-{
-    if (!available_commit || !available_commit[0]) return MUSE_DBOTA_OFFER_NONE;
-    if (muse_dbota_commit_matches(running_commit, available_commit))
-        return MUSE_DBOTA_OFFER_NONE;
-    if (last_applied_commit &&
-        muse_dbota_commit_matches(last_applied_commit, available_commit))
-        return MUSE_DBOTA_OFFER_NONE;
-    if (running_built_at && available_built_at &&
-        strcmp(running_built_at, "unknown") != 0 &&
-        strcmp(available_built_at, running_built_at) > 0)
-        return MUSE_DBOTA_OFFER_NEWER;
-    return MUSE_DBOTA_OFFER_OLDER;
-}
-
-typedef enum {
-    MUSE_DBOTA_HEALTH_NONE = 0,  /* not an own written update */
+    MUSE_DBOTA_HEALTH_NONE = 0,  /* not a written Muse update */
     MUSE_DBOTA_HEALTH_CONFIRM,   /* written + running commit matches */
     MUSE_DBOTA_HEALTH_MISMATCH   /* written but a different image runs */
 } muse_dbota_health_t;

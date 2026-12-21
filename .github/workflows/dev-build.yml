@@ -104,7 +104,7 @@ jobs:
 
       - name: Stage artifact
         env:
-          # Phase 4: Ed25519 manifest signing. Absent secret -> unsigned
+          # Ed25519 manifest signing. Absent secret -> unsigned
           # manifest (signature null), which devices accept with a log.
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
@@ -140,7 +140,10 @@ jobs:
               esptool --chip esp32s3 -p PORT -b 230400 write-flash 0x800000 muse-sticky-dualboot-${short}.bin
 
           manifest.json describes this build for staged dual-boot OTA
-          (project muse-gadget, slot app1, min_table v3).
+          (project muse-gadget, slot app1, min_table v3). CrossPlay
+          downloads and stages Muse updates; Muse itself does not
+          download or stage its own update (exFAT card is read-only
+          in Muse) - it only health-confirms one CrossPlay wrote.
           Flash the partition table bin to 0x8000 only when the layout changes.
           Do NOT flash the CI artifact zip; download the .bin assets here.
           No SDK token is embedded in this build; enter it over serial.

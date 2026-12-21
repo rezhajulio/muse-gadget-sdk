@@ -22,18 +22,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
-#include "esp_crt_bundle.h"
-#include "esp_http_client.h"
-#include "esp_netif.h"
 #include "muse_ed25519.h"
-#include "network_proxy_tls.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -79,15 +74,13 @@ typedef struct {
     char state[16];
     char sha256[65];
     char signature[128];   /* base64 Ed25519, empty when unsigned */
-    char staged_by[32];
     char staged_at[32];
-    char previous_commit[65];
     char reason[128];
     uint32_t size;
     int attempts;
 } manifest_t;
 
-/* Phase 4: Ed25519 public key for manifest signatures, shared with
+/* Ed25519 public key for manifest signatures, shared with
  * CrossPlay. The private seed lives only in CI secrets. */
 static const uint8_t OTA_PUBKEY[32] = {
     0x9b, 0x70, 0xc7, 0xca, 0x3a, 0x3b, 0x31, 0x92,
@@ -96,11 +89,9 @@ static const uint8_t OTA_PUBKEY[32] = {
     0x16, 0xe7, 0xc5, 0x67, 0x06, 0xdf, 0x47, 0x10,
 };
 
-#define OWN_MANIFEST_URL \
-    "https://github.com/rezhajulio/muse-gadget-sdk/releases/download/dev-latest/manifest.json"
-#define OWN_ASSET_BASE_URL \
-    "https://github.com/rezhajulio/muse-gadget-sdk/releases/download/dev-latest/"
-#define OWN_PROJECT "muse-gadget"
+/* A manifest for this project was staged by CrossPlay (which now
+ * downloads Muse updates); Muse never downloads or stages its own. */
+#define MUSE_PROJECT "muse-gadget"
 
 static muse_dbota_status_t s_status = {.state = MUSE_DBOTA_NONE};
 static SemaphoreHandle_t s_lock;
@@ -110,11 +101,7 @@ static bool s_worker;       /* check or apply worker running */
 static uint32_t s_check_gen;        /* increments per screen-enter check */
 static uint32_t s_check_timed_out;  /* generation the watchdog gave up on */
 static bool s_exfat;                /* staged files read via muse_exfat (read-only) */
-typedef enum { SD_UNKNOWN, SD_FAT, SD_EXFAT, SD_NONE } sd_kind_t;
-static sd_kind_t s_sd_kind = SD_UNKNOWN;
-static muse_dbota_own_status_t s_own_status = {.state = MUSE_DBOTA_OWN_NONE};
-static manifest_t s_own_manifest;   /* checked release manifest, for download */
-static bool s_own_manifest_valid;
+static muse_dbota_muse_status_t s_muse_status = {.state = MUSE_DBOTA_MUSE_NONE};
 static bool s_discardable;          /* FAT staged/failed manifest present */
 static muse_exfat_t s_fs;
 static muse_exfat_file_t s_ota_dir;
@@ -159,9 +146,7 @@ bool muse_dualboot_ota_busy(void)
      * nothing, and leaving is the user's escape hatch. An apply in
      * progress (state BUSY) always blocks. */
     bool busy = s_worker && !(s_check_timed_out == s_check_gen &&
-                              s_status.state == MUSE_DBOTA_UNAVAILABLE &&
-                              s_own_status.state != MUSE_DBOTA_OWN_CHECKING &&
-                              s_own_status.state != MUSE_DBOTA_OWN_DOWNLOADING);
+                              s_status.state == MUSE_DBOTA_UNAVAILABLE);
     unlock();
     return busy;
 }
@@ -199,7 +184,6 @@ static bool open_source(void)
 {
     s_exfat = false;
     if (!muse_board->sd_raw_ready || !muse_board->sd_raw_ready()) {
-        s_sd_kind = SD_FAT;
         return true;
     }
     if (!muse_exfat_open(&s_fs, exfat_read, NULL)) {
@@ -213,7 +197,6 @@ static bool open_source(void)
         memset(&s_ota_dir, 0, sizeof(s_ota_dir));
     }
     s_exfat = true;
-    s_sd_kind = SD_EXFAT;
     ESP_LOGI(TAG, "staged source: exFAT read-only");
     return true;
 }
@@ -270,11 +253,9 @@ static bool json_str(const cJSON *root, const char *key, char *dst, size_t cap)
     return true;
 }
 
-
-/* Parse a manifest from memory. require_state: staged manifests on SD
- * carry state; release manifests fetched over HTTPS do not. */
-static bool parse_manifest_buf(const char *buf, size_t n, manifest_t *m,
-                               bool require_state)
+/* Parse a staged manifest from memory (state is required: only
+ * manifests staged on SD by CrossPlay are read here). */
+static bool parse_manifest_buf(const char *buf, size_t n, manifest_t *m)
 {
     memset(m, 0, sizeof(*m));
     if (n == 0 || n > MANIFEST_MAX) return false;
@@ -299,19 +280,14 @@ static bool parse_manifest_buf(const char *buf, size_t n, manifest_t *m,
               json_str(root, "sha256", m->sha256, sizeof(m->sha256)) &&
               strlen(m->sha256) == 64 &&
               muse_dualboot_ota_asset_name_ok(m->asset);
-    if (require_state) {
-        ok = ok && json_str(root, "state", m->state, sizeof(m->state));
-    }
+    ok = ok && json_str(root, "state", m->state, sizeof(m->state));
     json_str(root, "repo", m->repo, sizeof(m->repo));
     json_str(root, "branch", m->branch, sizeof(m->branch));
     json_str(root, "commit", m->commit, sizeof(m->commit));
     json_str(root, "short", m->commit_short, sizeof(m->commit_short));
     json_str(root, "built_at", m->built_at, sizeof(m->built_at));
     json_str(root, "reason", m->reason, sizeof(m->reason));
-    json_str(root, "staged_by", m->staged_by, sizeof(m->staged_by));
     json_str(root, "staged_at", m->staged_at, sizeof(m->staged_at));
-    json_str(root, "previous_commit", m->previous_commit,
-             sizeof(m->previous_commit));
     /* signature may be null (unsigned release) or a base64 string. */
     json_str(root, "signature", m->signature, sizeof(m->signature));
     if (!m->commit_short[0] && m->commit[0]) {
@@ -334,7 +310,7 @@ static void psa_sha512(void *ctx, const uint8_t *data, size_t len,
 
 typedef enum { SIG_ABSENT, SIG_VALID, SIG_INVALID } sig_result_t;
 
-/* Phase 4: present-but-invalid refuses; absent allowed + logged. */
+/* Present-but-invalid signature refuses; absent allowed + logged. */
 static sig_result_t verify_signature(const manifest_t *m)
 {
     if (!m->signature[0]) {
@@ -367,17 +343,8 @@ static sig_result_t verify_signature(const manifest_t *m)
     return ok ? SIG_VALID : SIG_INVALID;
 }
 
-/* Phase 3: last_applied_commit in muse_nvs dbota (own updates). */
-static void last_applied_get(char *dst, size_t cap)
-{
-    dst[0] = 0;
-    nvs_handle_t h;
-    if (nvs_open("dbota", NVS_READONLY, &h) != ESP_OK) return;
-    size_t n = cap;
-    if (nvs_get_str(h, "last_applied", dst, &n) != ESP_OK) dst[0] = 0;
-    nvs_close(h);
-}
-
+/* last_applied_commit in muse_nvs dbota: recorded on health
+ * confirmation of a Muse update CrossPlay wrote. */
 static void last_applied_set(const char *commit)
 {
     if (!commit || !commit[0]) return;
@@ -387,27 +354,20 @@ static void last_applied_set(const char *commit)
     nvs_close(h);
 }
 
-static void set_own_status(muse_dbota_own_state_t state, const char *message)
+static void set_muse_status(muse_dbota_muse_state_t state, const char *message)
 {
     lock();
-    s_own_status.state = state;
-    if (message) strlcpy(s_own_status.message, message,
-                         sizeof(s_own_status.message));
+    s_muse_status.state = state;
+    if (message) strlcpy(s_muse_status.message, message,
+                         sizeof(s_muse_status.message));
     unlock();
 }
 
-static void set_own_progress(int pct)
-{
-    lock();
-    s_own_status.progress_pct = pct;
-    unlock();
-}
-
-void muse_dualboot_ota_own_status(muse_dbota_own_status_t *out)
+void muse_dualboot_ota_muse_status(muse_dbota_muse_status_t *out)
 {
     if (!out) return;
     lock();
-    *out = s_own_status;
+    *out = s_muse_status;
     unlock();
 }
 
@@ -449,7 +409,7 @@ static bool read_manifest(manifest_t *m)
         n = fread(buf, 1, MANIFEST_MAX + 1, f);
         fclose(f);
     }
-    bool ok = parse_manifest_buf(buf, n, m, true);
+    bool ok = parse_manifest_buf(buf, n, m);
     free(buf);
     if (ok) nvs_state_overlay(m);
     return ok;
@@ -707,8 +667,8 @@ static bool classify(const manifest_t *m, const esp_partition_t *foreign,
     return true;
 }
 
-/* Phase 2/3 helpers, defined after the apply worker. */
-static bool handle_own_manifest(manifest_t *m);
+/* Health/stale helpers, defined after the apply worker. */
+static bool handle_muse_manifest(manifest_t *m);
 static bool manifest_is_stale(const manifest_t *m);
 
 /* ─── Check (screen enter) ──────────────────────────────────────────────── */
@@ -779,10 +739,11 @@ static void check_worker(void *arg)
         unlock();
         if (!read_manifest(&m)) {
             set_status(MUSE_DBOTA_UNAVAILABLE, "No staged update on the SD card.");
-        } else if (strcmp(m.project, OWN_PROJECT) == 0) {
-            /* Own update manifest: health confirmation / staged note.
-             * Not a neighbour update; classify() would refuse it. */
-            handle_own_manifest(&m);
+        } else if (strcmp(m.project, MUSE_PROJECT) == 0) {
+            /* Muse update manifest (staged by CrossPlay): health
+             * confirmation / staged note. Not a neighbour update;
+             * classify() would refuse it. */
+            handle_muse_manifest(&m);
         } else if (classify(&m, foreign, slot_project)) {
             /* Plausibility for the prompt only (size + header project);
              * the full SHA-256 re-verify runs after confirmation,
@@ -838,7 +799,7 @@ static void check_worker(void *arg)
         }
         lock();
         if (!s_exfat && s_status.state == MUSE_DBOTA_FAILED &&
-            strcmp(m.project, OWN_PROJECT) != 0 && m.project[0]) {
+            strcmp(m.project, MUSE_PROJECT) != 0 && m.project[0]) {
             s_discardable = true;
         }
         unlock();
@@ -1168,7 +1129,7 @@ bool muse_dualboot_ota_apply(void)
     return true;
 }
 
-/* ─── Phase 3: health confirmation, rollback archive, stale ────────────── */
+/* ─── Health confirmation, rollback archive, stale ───────────────────── */
 
 static bool iso_now(char *dst, size_t cap)
 {
@@ -1207,10 +1168,10 @@ static bool manifest_is_stale(const manifest_t *m)
     return now / 86400 - staged > 7;
 }
 
-/* FAT only: move the applied own .bin into rollback/ as
+/* FAT only: move the applied Muse .bin into rollback/ as
  * muse-<short>.bin, update rollback.json, keep the last 2. Only
  * paths inside .dualboot-ota/ are touched. */
-static bool archive_own_rollback(const manifest_t *m)
+static bool archive_muse_rollback(const manifest_t *m)
 {
     if (s_exfat) return false;
     mkdir(OTA_DIR "/rollback", 0777);
@@ -1301,10 +1262,10 @@ static bool archive_own_rollback(const manifest_t *m)
     return true;
 }
 
-/* Own update confirmed healthy: persist confirmed + last_applied,
+/* Muse update confirmed healthy: persist confirmed + last_applied,
  * archive on FAT and delete the manifest so the next update can
  * stage. On exFAT the card is never written; state lives in dbota. */
-static void confirm_own(manifest_t *m)
+static void confirm_muse_update(manifest_t *m)
 {
     last_applied_set(m->commit);
     if (s_exfat) {
@@ -1312,21 +1273,17 @@ static void confirm_own(manifest_t *m)
         return;
     }
     write_manifest_state(m, "confirmed", m->attempts, NULL);
-    if (archive_own_rollback(m)) {
+    if (archive_muse_rollback(m)) {
         unlink(MANIFEST_PATH);
     }
 }
 
-/* An own-project manifest on SD. Sets both statuses; display is
- * paused and the card mounted by the caller (check worker). */
-static bool handle_own_manifest(manifest_t *m)
+/* A Muse-project manifest on SD (staged by CrossPlay). Sets both
+ * statuses; display is paused and the card mounted by the caller
+ * (check worker). */
+static bool handle_muse_manifest(manifest_t *m)
 {
     lock();
-    strlcpy(s_own_status.commit_short, m->commit_short,
-            sizeof(s_own_status.commit_short));
-    strlcpy(s_own_status.built_at, m->built_at, sizeof(s_own_status.built_at));
-    s_own_status.size = m->size;
-    s_own_status.downgrade = false;
     s_discardable = !s_exfat &&
                     (strcmp(m->state, "staged") == 0 ||
                      strcmp(m->state, "failed") == 0);
@@ -1335,14 +1292,14 @@ static bool handle_own_manifest(manifest_t *m)
     char msg[192];
     switch (muse_dbota_health_decide(m->state, m->commit, muse_build_commit())) {
     case MUSE_DBOTA_HEALTH_CONFIRM:
-        confirm_own(m);
+        confirm_muse_update(m);
         snprintf(msg, sizeof(msg),
                  "Muse update %s confirmed healthy. Pairing and settings "
                  "were not touched.%s",
                  m->commit_short,
                  s_exfat ? " Staged file kept on the exFAT card." : "");
-        set_own_status(MUSE_DBOTA_OWN_UP_TO_DATE, msg);
-        ESP_LOGI(TAG, "own update %s health-confirmed", m->commit);
+        set_muse_status(MUSE_DBOTA_MUSE_CONFIRMED, msg);
+        ESP_LOGI(TAG, "muse update %s health-confirmed", m->commit);
         return true;
     case MUSE_DBOTA_HEALTH_MISMATCH:
         snprintf(msg, sizeof(msg),
@@ -1350,8 +1307,8 @@ static bool handle_own_manifest(manifest_t *m)
                  "%.7s. Manifest left untouched; flash manually via USB "
                  "if this is wrong.",
                  m->commit_short, muse_build_commit());
-        set_own_status(MUSE_DBOTA_OWN_FAILED, msg);
-        ESP_LOGW(TAG, "own written manifest commit %s != running %s",
+        set_muse_status(MUSE_DBOTA_MUSE_FAILED, msg);
+        ESP_LOGW(TAG, "muse written manifest commit %s != running %s",
                  m->commit, muse_build_commit());
         return true;
     default:
@@ -1363,544 +1320,24 @@ static bool handle_own_manifest(manifest_t *m)
                  "to apply it.%s",
                  m->commit_short,
                  manifest_is_stale(m) ? " It is over 7 days old." : "");
-        set_own_status(MUSE_DBOTA_OWN_STAGED, msg);
+        set_muse_status(MUSE_DBOTA_MUSE_STAGED, msg);
     } else if (strcmp(m->state, "confirmed") == 0) {
         last_applied_set(m->commit);
-        if (!s_exfat && archive_own_rollback(m)) unlink(MANIFEST_PATH);
+        if (!s_exfat && archive_muse_rollback(m)) unlink(MANIFEST_PATH);
         snprintf(msg, sizeof(msg), "Muse update %s already confirmed.",
                  m->commit_short);
-        set_own_status(MUSE_DBOTA_OWN_UP_TO_DATE, msg);
+        set_muse_status(MUSE_DBOTA_MUSE_CONFIRMED, msg);
     } else if (strcmp(m->state, "failed") == 0) {
         snprintf(msg, sizeof(msg), "Muse update %s failed: %s",
                  m->commit_short, m->reason[0] ? m->reason : "unknown reason");
-        set_own_status(MUSE_DBOTA_OWN_FAILED, msg);
+        set_muse_status(MUSE_DBOTA_MUSE_FAILED, msg);
     } else {
-        set_own_status(MUSE_DBOTA_OWN_NONE, "");
+        set_muse_status(MUSE_DBOTA_MUSE_NONE, "");
     }
     return true;
 }
 
-/* ─── Phase 2: HTTPS fetch (release manifest + asset) ──────────────────── */
-
-typedef bool (*http_sink_fn)(void *ctx, const uint8_t *data, size_t len);
-
-typedef struct {
-    char location[512];
-    bool location_seen;
-    bool location_https;
-} redirect_ctx_t;
-
-static esp_err_t redirect_event(esp_http_client_event_t *evt)
-{
-    redirect_ctx_t *r = evt->user_data;
-    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key &&
-        strcasecmp(evt->header_key, "Location") == 0 && evt->header_value) {
-        strlcpy(r->location, evt->header_value, sizeof(r->location));
-        r->location_seen = true;
-        r->location_https = strncasecmp(evt->header_value, "https://", 8) == 0;
-    }
-    return ESP_OK;
-}
-
-/* GET an https URL, following up to 5 https-only redirects (GitHub
- * release assets 302 to the CDN), streaming the body to sink.
- * Returns the HTTP status, or 0 when the request never completed. */
-static int fetch_https(const char *url, http_sink_fn sink, void *sink_ctx)
-{
-    redirect_ctx_t redir = {0};
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .timeout_ms = 20000,
-        .buffer_size = 4096,
-        .buffer_size_tx = 1024,
-        .event_handler = redirect_event,
-        .user_data = &redir,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .disable_auto_redirect = true,
-        .user_agent = "muse-gadget-dualboot-ota",
-    };
-    network_proxy_config_t proxy;
-    network_proxy_get_active(&proxy);
-    bool use_proxy = proxy.type != NETWORK_PROXY_OFF;
-    network_proxy_wipe(&proxy, sizeof(proxy));
-    esp_transport_handle_t transport =
-        use_proxy ? network_proxy_http_transport(true) : NULL;
-    if (use_proxy && !transport) return 0;
-#if CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT
-    cfg.transport = transport;
-#else
-    if (transport) {
-        esp_transport_destroy(transport);
-        return 0;
-    }
-#endif
-    esp_http_client_handle_t client = esp_http_client_init(&cfg);
-    if (!client) {
-        if (transport) esp_transport_destroy(transport);
-        return 0;
-    }
-    int status = 0;
-    bool ok = false;
-    for (int hops = 0;; hops++) {
-        redir.location_seen = false;
-        redir.location_https = false;
-        if (esp_http_client_open(client, 0) != ESP_OK) break;
-        if (esp_http_client_fetch_headers(client) < 0) break;
-        status = esp_http_client_get_status_code(client);
-        bool redirect = status == 301 || status == 302 || status == 303 ||
-                        status == 307 || status == 308;
-        if (!redirect) {
-            ok = status == 200;
-            break;
-        }
-        if (hops >= 5 || !redir.location_seen || !redir.location_https) {
-            ESP_LOGW(TAG, "fetch: refusing redirect (hops=%d https=%d)",
-                     hops, redir.location_https);
-            status = 0;
-            break;
-        }
-        esp_err_t err = esp_http_client_set_redirection(client);
-        esp_http_client_close(client);
-        esp_http_client_clear_response_buffer(client);
-        if (err != ESP_OK) {
-            status = 0;
-            break;
-        }
-        char cur[512];
-        if (esp_http_client_get_url(client, cur, sizeof(cur)) != ESP_OK ||
-            strncasecmp(cur, "https://", 8) != 0) {
-            status = 0;
-            break;
-        }
-    }
-    if (ok) {
-        int n = 0, eagain = 0;
-        for (;;) {
-            n = esp_http_client_read(client, (char *)s_chunk, sizeof(s_chunk));
-            if (n > 0) {
-                eagain = 0;
-                if (!sink(sink_ctx, s_chunk, (size_t)n)) {
-                    ok = false;
-                    break;
-                }
-            } else if (n == -ESP_ERR_HTTP_EAGAIN && ++eagain <= 10) {
-                vTaskDelay(pdMS_TO_TICKS(200));   /* slow CDN/Wi-Fi */
-            } else {
-                break;
-            }
-        }
-        if (n < 0) ok = false;
-        if (ok && !esp_http_client_is_complete_data_received(client)) {
-            /* Chunked CDN responses can report incomplete after a
-             * clean close; the caller's size/SHA check decides. */
-            ESP_LOGW(TAG, "fetch: complete-data flag unset; size/hash decides");
-        }
-    }
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-    if (transport) esp_transport_destroy(transport);
-    return ok ? status : 0;
-}
-
-static bool wifi_has_ip(void)
-{
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    if (!netif) return false;
-    esp_netif_ip_info_t ip;
-    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
-}
-
-typedef struct {
-    char *buf;
-    size_t len;
-    size_t cap;
-} buf_sink_t;
-
-static bool buf_sink(void *ctx, const uint8_t *data, size_t len)
-{
-    buf_sink_t *b = ctx;
-    if (b->len + len > b->cap) return false;
-    memcpy(b->buf + b->len, data, len);
-    b->len += len;
-    return true;
-}
-
-/* ─── Phase 2: own update check ────────────────────────────────────────── */
-
-static void own_check_worker(void *arg)
-{
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(400));   /* let "Checking..." draw first */
-    if (!wifi_has_ip()) {
-        set_own_status(MUSE_DBOTA_OWN_FAILED,
-                       "No Wi-Fi connection. Join a network in Wi-Fi "
-                       "settings, then check again.");
-        goto done;
-    }
-    char *buf = malloc(MANIFEST_MAX + 1);
-    if (!buf) {
-        set_own_status(MUSE_DBOTA_OWN_FAILED, "Out of memory checking for updates.");
-        goto done;
-    }
-    buf_sink_t sink = {.buf = buf, .cap = MANIFEST_MAX};
-    int status = fetch_https(OWN_MANIFEST_URL, buf_sink, &sink);
-    manifest_t m;
-    bool parsed = status == 200 && parse_manifest_buf(buf, sink.len, &m, false);
-    free(buf);
-    if (!parsed) {
-        char msg[192];
-        snprintf(msg, sizeof(msg),
-                 "Update check failed (HTTP %d). Nothing was changed; "
-                 "try again when Wi-Fi is stable.", status);
-        set_own_status(MUSE_DBOTA_OWN_FAILED, msg);
-        goto done;
-    }
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    if (strcmp(m.project, OWN_PROJECT) != 0 || !running ||
-        strcmp(m.slot, running->label) != 0 ||
-        strcmp(m.min_table, "v3") != 0 || !muse_dualboot_live_table_v3() ||
-        strlen(m.commit) != 40 || m.size > running->size) {
-        set_own_status(MUSE_DBOTA_OWN_FAILED,
-                       "Release manifest does not match this device "
-                       "(project/slot/table); not offering it.");
-        goto done;
-    }
-    if (verify_signature(&m) == SIG_INVALID) {
-        set_own_status(MUSE_DBOTA_OWN_FAILED,
-                       "Release manifest signature is invalid; refusing "
-                       "the update. Nothing was downloaded.");
-        goto done;
-    }
-    char last_applied[65];
-    last_applied_get(last_applied, sizeof(last_applied));
-    muse_dbota_offer_t offer = muse_dbota_offer_decide(
-        muse_build_commit(), muse_build_date(), m.commit, m.built_at,
-        last_applied);
-    lock();
-    s_own_manifest = m;
-    s_own_manifest_valid = offer != MUSE_DBOTA_OFFER_NONE;
-    strlcpy(s_own_status.commit_short, m.commit_short,
-            sizeof(s_own_status.commit_short));
-    strlcpy(s_own_status.built_at, m.built_at, sizeof(s_own_status.built_at));
-    s_own_status.size = m.size;
-    s_own_status.downgrade = offer == MUSE_DBOTA_OFFER_OLDER;
-    s_own_status.progress_pct = 0;
-    unlock();
-    char msg[192];
-    if (offer == MUSE_DBOTA_OFFER_NONE) {
-        snprintf(msg, sizeof(msg),
-                 "Muse is up to date (%.7s, built %s).",
-                 muse_build_commit(), muse_build_date());
-        set_own_status(MUSE_DBOTA_OWN_UP_TO_DATE, msg);
-    } else if (s_sd_kind == SD_EXFAT) {
-        snprintf(msg, sizeof(msg),
-                 "Muse update %s (%s, %lu bytes) is available, but this "
-                 "exFAT card is read-only in Muse and cannot stage it. "
-                 "Use a FAT32 card, or flash via USB.",
-                 m.commit_short, m.built_at, (unsigned long)m.size);
-        set_own_status(MUSE_DBOTA_OWN_EXFAT, msg);
-    } else if (offer == MUSE_DBOTA_OFFER_OLDER) {
-        snprintf(msg, sizeof(msg),
-                 "Available build %s (%s) is older than this build "
-                 "(%.7s, %s): probable downgrade. Cancel unless you "
-                 "mean to go back.",
-                 m.commit_short, m.built_at, muse_build_commit(),
-                 muse_build_date());
-        set_own_status(MUSE_DBOTA_OWN_OLDER, msg);
-    } else {
-        snprintf(msg, sizeof(msg),
-                 "Muse update %s (%s, %lu bytes) is available. "
-                 "Download stages it on SD; CrossPlay applies it.",
-                 m.commit_short, m.built_at, (unsigned long)m.size);
-        set_own_status(MUSE_DBOTA_OWN_AVAILABLE, msg);
-    }
-    ESP_LOGI(TAG, "own check: available %s built %s offer %d sd_kind %d",
-             m.commit, m.built_at, (int)offer, (int)s_sd_kind);
-done:
-    lock();
-    s_worker = false;
-    unlock();
-    vTaskDelete(NULL);
-}
-
-bool muse_dualboot_ota_own_check(void)
-{
-    lock();
-    bool ok = !s_worker;
-    if (ok) s_worker = true;
-    unlock();
-    if (!ok) return false;
-    set_own_status(MUSE_DBOTA_OWN_CHECKING,
-                   "Checking for a Muse update over Wi-Fi...");
-    if (xTaskCreate(own_check_worker, "dbota_ownchk", 12288, NULL, 4, NULL) != pdPASS) {
-        lock();
-        s_worker = false;
-        unlock();
-        set_own_status(MUSE_DBOTA_OWN_FAILED, "Could not start the update check.");
-        return false;
-    }
-    return true;
-}
-
-/* ─── Phase 2: own update download + stage (FAT32 only) ────────────────── */
-
-typedef struct {
-    FILE *f;
-    sha256_stream_t sha;
-    uint32_t done;
-    uint32_t expect;
-    bool io_ok;
-} download_sink_t;
-
-static bool download_sink(void *ctx, const uint8_t *data, size_t len)
-{
-    download_sink_t *d = ctx;
-    if (d->done + len > d->expect) return false;
-    if (fwrite(data, 1, len, d->f) != len) {
-        d->io_ok = false;
-        return false;
-    }
-    sha256_add(&d->sha, data, len);
-    d->done += (uint32_t)len;
-    set_own_progress((int)(100ull * d->done / d->expect));
-    return true;
-}
-
-/* Write the staged manifest (release fields + state) inside
- * .dualboot-ota/, temp + rename. FAT only; caller checked. */
-static bool write_staged_manifest(const manifest_t *m)
-{
-    cJSON *root = cJSON_CreateObject();
-    if (!root) return false;
-    char when[32];
-    iso_now(when, sizeof(when));
-    cJSON_AddNumberToObject(root, "schema", m->schema);
-    cJSON_AddStringToObject(root, "project", m->project);
-    cJSON_AddStringToObject(root, "repo", m->repo);
-    cJSON_AddStringToObject(root, "branch", m->branch);
-    cJSON_AddStringToObject(root, "commit", m->commit);
-    cJSON_AddStringToObject(root, "short", m->commit_short);
-    cJSON_AddStringToObject(root, "built_at", m->built_at);
-    cJSON_AddStringToObject(root, "asset", m->asset);
-    cJSON_AddNumberToObject(root, "size", m->size);
-    cJSON_AddStringToObject(root, "sha256", m->sha256);
-    cJSON_AddStringToObject(root, "slot", m->slot);
-    cJSON_AddStringToObject(root, "min_table", m->min_table);
-    if (m->signature[0]) {
-        cJSON_AddStringToObject(root, "signature", m->signature);
-    } else {
-        cJSON_AddNullToObject(root, "signature");
-    }
-    cJSON_AddStringToObject(root, "state", "staged");
-    cJSON_AddStringToObject(root, "staged_by", OWN_PROJECT);
-    cJSON_AddStringToObject(root, "staged_at", when);
-    cJSON_AddNumberToObject(root, "attempts", 0);
-    cJSON_AddStringToObject(root, "previous_commit", muse_build_commit());
-    char *out = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (!out) return false;
-    bool ok = false;
-    FILE *f = fopen(MANIFEST_TMP_PATH, "wb");
-    if (f) {
-        size_t len = strlen(out);
-        ok = fwrite(out, 1, len, f) == len && fflush(f) == 0 &&
-             fsync(fileno(f)) == 0;
-        fclose(f);
-    }
-    free(out);
-    if (!ok) return false;
-    unlink(MANIFEST_PATH);
-    return rename(MANIFEST_TMP_PATH, MANIFEST_PATH) == 0;
-}
-
-static void own_download_worker(void *arg)
-{
-    (void)arg;
-    manifest_t m;
-    lock();
-    m = s_own_manifest;
-    unlock();
-    vTaskDelay(pdMS_TO_TICKS(600));   /* let the busy note draw first */
-    muse_power_t power = muse_state_power();
-    if (!muse_dualboot_ota_battery_ok(power.battery_pct, power.usb)) {
-        set_own_status(s_own_status.downgrade ? MUSE_DBOTA_OWN_OLDER
-                                              : MUSE_DBOTA_OWN_AVAILABLE,
-                       "Battery below 30%. Plug in USB, then download "
-                       "again. Nothing was staged.");
-        goto done;
-    }
-    if (!wifi_has_ip()) {
-        set_own_status(MUSE_DBOTA_OWN_FAILED,
-                       "No Wi-Fi connection. Nothing was staged.");
-        goto done;
-    }
-    /* SD writes share the panel SPI bus: display paused for the whole
-     * download+stage, as with the writer. Progress is logged and the
-     * result drawn on resume. */
-    display_pause_for_sd();
-    esp_err_t mount_err = muse_board->sd_mount ? muse_board->sd_mount()
-                                               : ESP_ERR_NOT_SUPPORTED;
-    if (mount_err != ESP_OK) {
-        char msg[192];
-        snprintf(msg, sizeof(msg),
-                 "SD mount failed (%s). Nothing was staged.",
-                 esp_err_to_name(mount_err));
-        set_own_status(MUSE_DBOTA_OWN_FAILED, msg);
-        goto resume;
-    }
-    if (!open_source()) {
-        set_own_status(MUSE_DBOTA_OWN_FAILED,
-                       "SD card filesystem not readable (not FAT/exFAT). "
-                       "Nothing was staged.");
-        goto unmount;
-    }
-    if (s_exfat) {
-        /* Honest limit: Muse has no exFAT writer and must not write
-         * exFAT sectors unsafely. Staging needs FAT32 or USB flash. */
-        char msg[192];
-        snprintf(msg, sizeof(msg),
-                 "Muse update %s is available, but this exFAT card is "
-                 "read-only in Muse and cannot stage it. Use a FAT32 "
-                 "card, or flash via USB. Nothing was downloaded.",
-                 m.commit_short);
-        set_own_status(MUSE_DBOTA_OWN_EXFAT, msg);
-        goto unmount;
-    }
-    {
-        manifest_t existing;
-        if (read_manifest(&existing) &&
-            (strcmp(existing.state, "staged") == 0 ||
-             strcmp(existing.state, "writing") == 0 ||
-             strcmp(existing.state, "written") == 0)) {
-            if (strcmp(existing.project, OWN_PROJECT) == 0 &&
-                muse_dbota_commit_matches(existing.commit, m.commit)) {
-                set_own_status(MUSE_DBOTA_OWN_STAGED,
-                               "This Muse update is already staged. "
-                               "Switch to CrossPlay to apply it.");
-            } else {
-                char msg[192];
-                snprintf(msg, sizeof(msg),
-                         "A %s update (%s, %s) is already pending. "
-                         "Finish or discard it before staging another.",
-                         existing.project, existing.commit_short,
-                         existing.state);
-                set_own_status(MUSE_DBOTA_OWN_FAILED, msg);
-            }
-            goto unmount;
-        }
-    }
-    mkdir(OTA_DIR, 0777);
-    {
-        struct stat st;
-        if (stat(OTA_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
-            set_own_status(MUSE_DBOTA_OWN_FAILED,
-                           "Could not create .dualboot-ota on the SD card. "
-                           "Nothing else was touched.");
-            goto unmount;
-        }
-    }
-    {
-        char ota_part_path[192], ota_asset_path[160], url[256];
-        snprintf(ota_part_path, sizeof(ota_part_path), OTA_DIR "/%s.part",
-                 m.asset);
-        snprintf(ota_asset_path, sizeof(ota_asset_path), OTA_DIR "/%s",
-                 m.asset);
-        snprintf(url, sizeof(url), OWN_ASSET_BASE_URL "%s", m.asset);
-        FILE *f = fopen(ota_part_path, "wb");
-        if (!f) {
-            set_own_status(MUSE_DBOTA_OWN_FAILED,
-                           "Could not open the staging file on SD. "
-                           "Nothing else was touched.");
-            goto unmount;
-        }
-        download_sink_t sink = {.f = f, .expect = m.size, .io_ok = true};
-        sha256_begin(&sink.sha);
-        set_own_progress(0);
-        int status = fetch_https(url, download_sink, &sink);
-        bool flushed = fflush(f) == 0 && fsync(fileno(f)) == 0;
-        fclose(f);
-        uint8_t digest[32];
-        bool sha_ok = sha256_done(&sink.sha, digest);
-        char hex[65] = "";
-        if (sha_ok) {
-            static const char digits[] = "0123456789abcdef";
-            for (int i = 0; i < 32; i++) {
-                hex[i * 2] = digits[digest[i] >> 4];
-                hex[i * 2 + 1] = digits[digest[i] & 0xf];
-            }
-        }
-        if (status != 200 || !sink.io_ok || !flushed ||
-            sink.done != m.size || !sha_ok ||
-            strcasecmp(hex, m.sha256) != 0) {
-            unlink(ota_part_path);
-            char msg[192];
-            snprintf(msg, sizeof(msg),
-                     "Download failed (HTTP %d, %lu/%lu bytes%s). "
-                     "Staging file removed; nothing else was touched.",
-                     status, (unsigned long)sink.done,
-                     (unsigned long)m.size,
-                     sha_ok && sink.done == m.size ? ", SHA-256 mismatch" : "");
-            set_own_status(MUSE_DBOTA_OWN_FAILED, msg);
-            ESP_LOGW(TAG, "own download failed: status %d done %lu sha_ok %d",
-                     status, (unsigned long)sink.done, sha_ok);
-            goto unmount;
-        }
-        unlink(ota_asset_path);
-        if (rename(ota_part_path, ota_asset_path) != 0 ||
-            !write_staged_manifest(&m)) {
-            set_own_status(MUSE_DBOTA_OWN_FAILED,
-                           "Download verified but staging on SD failed. "
-                           "No update is pending; try again.");
-            goto unmount;
-        }
-        set_own_progress(100);
-        char msg[192];
-        snprintf(msg, sizeof(msg),
-                 "Muse update %s downloaded, verified and staged on SD. "
-                 "Switch to CrossPlay to apply it; books, settings and "
-                 "pairing are not touched.", m.commit_short);
-        set_own_status(MUSE_DBOTA_OWN_STAGED, msg);
-        set_status(MUSE_DBOTA_NONE, "No staged update for the other firmware.");
-        lock();
-        s_discardable = true;
-        unlock();
-        ESP_LOGI(TAG, "own update %s staged on FAT SD", m.commit);
-    }
-unmount:
-    if (muse_board->sd_unmount) muse_board->sd_unmount();
-resume:
-    display_resume();
-done:
-    lock();
-    s_worker = false;
-    unlock();
-    vTaskDelete(NULL);
-}
-
-bool muse_dualboot_ota_own_download(void)
-{
-    lock();
-    bool ok = !s_worker && s_own_manifest_valid &&
-              (s_own_status.state == MUSE_DBOTA_OWN_AVAILABLE ||
-               s_own_status.state == MUSE_DBOTA_OWN_OLDER);
-    if (ok) s_worker = true;
-    unlock();
-    if (!ok) return false;
-    set_own_status(MUSE_DBOTA_OWN_DOWNLOADING,
-                   "Downloading and staging the Muse update on SD. "
-                   "Screen paused; do not power off.");
-    set_own_progress(0);
-    if (xTaskCreate(own_download_worker, "dbota_owndl", 12288, NULL, 4, NULL) != pdPASS) {
-        lock();
-        s_worker = false;
-        unlock();
-        set_own_status(MUSE_DBOTA_OWN_FAILED, "Could not start the download.");
-        return false;
-    }
-    return true;
-}
-
-/* ─── Phase 3: discard a staged/failed manifest ────────────────────────── */
+/* ─── Discard a staged/failed manifest ───────────────────────────────── */
 
 static void discard_worker(void *arg)
 {
@@ -1942,8 +1379,8 @@ static void discard_worker(void *arg)
                  "Discarded the staged %s update %s. Re-stage it from "
                  "the other firmware if you still want it.",
                  m.project, m.commit_short);
-        if (strcmp(m.project, OWN_PROJECT) == 0) {
-            set_own_status(MUSE_DBOTA_OWN_NONE, msg);
+        if (strcmp(m.project, MUSE_PROJECT) == 0) {
+            set_muse_status(MUSE_DBOTA_MUSE_NONE, msg);
             set_status(MUSE_DBOTA_NONE,
                        "No staged update for the other firmware.");
         } else {
