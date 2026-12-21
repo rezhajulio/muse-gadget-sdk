@@ -942,7 +942,11 @@ static bool ota_sink(void *vctx, const uint8_t *data, size_t len)
 static void apply_worker(void *arg)
 {
     (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(600));   /* let the busy note draw first */
+    /* Let the busy frame actually reach the panel before pausing it:
+     * settings ticks every frame_ms and the clean e-ink refresh takes
+     * ~1.7 s on Sticky, so a shorter delay can pause before the
+     * "applying" frame is ever presented. */
+    vTaskDelay(pdMS_TO_TICKS(2500));
     ESP_LOGI(TAG, "apply: pausing display, mounting SD");
     display_pause_for_sd();
     esp_err_t mount_err = muse_board->sd_mount ? muse_board->sd_mount() : ESP_ERR_NOT_SUPPORTED;
@@ -1117,7 +1121,8 @@ bool muse_dualboot_ota_apply(void)
     if (ok) s_worker = true;
     unlock();
     if (!ok) return false;
-    set_status(MUSE_DBOTA_BUSY, "Verifying staged update...");
+    set_status(MUSE_DBOTA_BUSY,
+               "Applying staged update. The screen will stay unchanged until it finishes.");
     set_progress(0);
     if (xTaskCreate(apply_worker, "dbota_apply", 12288, NULL, 4, NULL) != pdPASS) {
         lock();

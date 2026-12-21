@@ -1067,10 +1067,9 @@ bool settings_tick(void)
         muse_dbota_status_t u;
         muse_dualboot_ota_status(&u);
         char buf[224];
-        if (u.state == MUSE_DBOTA_BUSY)
-            snprintf(buf, sizeof(buf), "%s (%d%%)", u.message, u.progress_pct);
-        else
-            strlcpy(buf, u.message, sizeof(buf));
+        /* No percentage: the display is paused for the whole apply, so
+         * any number drawn here would freeze and look stuck. */
+        strlcpy(buf, u.message, sizeof(buf));
         bool layout = u.state != s_update_state;
         s_update_state = u.state;
         layout |= SET_NOTE(s_update_status, buf);
@@ -1268,7 +1267,7 @@ static void page_switchfw(Column &c)
      * staged/written Muse update found on SD. */
     if (s_muse_update_status[0]) note(c, s_muse_update_status);
     if (s_update_state == MUSE_DBOTA_BUSY) {
-        note(c, "Do not power off. Books, settings and pairing are not touched.");
+        note(c, "Do not power off. The screen refreshes when done. Books, settings and pairing are not touched.");
         return;
     }
     if (muse_dualboot_ota_discardable()) {
