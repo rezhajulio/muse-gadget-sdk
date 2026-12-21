@@ -36,6 +36,8 @@
 #include "freertos/task.h"
 #include "psa/crypto.h"
 #include "muse_board.h"
+#include "muse_exfat.h"
+#include "nvs.h"
 #include "muse_dualboot.h"
 #include "muse_state.h"
 
@@ -79,6 +81,9 @@ static bool s_screen_ref;   /* screen's SD mount reference is held */
 static bool s_worker;       /* check or apply worker running */
 static uint32_t s_check_gen;        /* increments per screen-enter check */
 static uint32_t s_check_timed_out;  /* generation the watchdog gave up on */
+static bool s_exfat;                /* staged files read via muse_exfat (read-only) */
+static muse_exfat_t s_fs;
+static muse_exfat_file_t s_ota_dir;
 
 static void lock(void)
 {
@@ -139,6 +144,82 @@ static void display_resume(void)
     if (muse_board->display_pause) muse_board->display_pause(false);
 }
 
+/* ─── Staged source: FAT via VFS, or exFAT read-only ─────────────────────
+ * IDF FatFs cannot mount exFAT (FF_FS_EXFAT=0), so on SDXC cards the
+ * board hands us the raw card and muse_exfat reads .dualboot-ota/.
+ * That path never writes the card: state/attempts/reason persist in
+ * muse_nvs keyed by the staged image SHA-256 instead of the manifest. */
+
+static bool exfat_read(void *ctx, uint64_t lba, uint32_t count, uint8_t *dst)
+{
+    (void)ctx;
+    return muse_board->sd_read_sectors &&
+           muse_board->sd_read_sectors(lba, count, dst) == ESP_OK;
+}
+
+/* After sd_mount: decide which source the staged files come from.
+ * False only when the raw card is not readable exFAT either. */
+static bool open_source(void)
+{
+    s_exfat = false;
+    if (!muse_board->sd_raw_ready || !muse_board->sd_raw_ready()) return true;
+    if (!muse_exfat_open(&s_fs, exfat_read, NULL)) {
+        ESP_LOGW(TAG, "raw card is not exFAT; staged update unreadable");
+        return false;
+    }
+    if (!muse_exfat_find(&s_fs, s_fs.root_cluster, ".dualboot-ota", &s_ota_dir) ||
+        !s_ota_dir.is_dir) {
+        ESP_LOGI(TAG, "exFAT card: no .dualboot-ota directory");
+        /* Still a readable source: read_manifest reports none staged. */
+        memset(&s_ota_dir, 0, sizeof(s_ota_dir));
+    }
+    s_exfat = true;
+    ESP_LOGI(TAG, "staged source: exFAT read-only");
+    return true;
+}
+
+static void nvs_key(const char *sha256, char *dst, size_t cap)
+{
+    snprintf(dst, cap, "%.15s", sha256);
+}
+
+/* Overlay muse_nvs state (exFAT path) onto a parsed manifest. */
+static void nvs_state_overlay(manifest_t *m)
+{
+    if (!s_exfat) return;
+    char key[16], val[192];
+    nvs_key(m->sha256, key, sizeof(key));
+    nvs_handle_t h;
+    if (nvs_open("dbota", NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = sizeof(val);
+    esp_err_t err = nvs_get_str(h, key, val, &n);
+    nvs_close(h);
+    if (err != ESP_OK) return;
+    char *bar1 = strchr(val, '|');
+    if (!bar1) return;
+    *bar1 = 0;
+    char *bar2 = strchr(bar1 + 1, '|');
+    if (!bar2) return;
+    *bar2 = 0;
+    strlcpy(m->state, val, sizeof(m->state));
+    m->attempts = atoi(bar1 + 1);
+    strlcpy(m->reason, bar2 + 1, sizeof(m->reason));
+}
+
+static bool nvs_state_write(const manifest_t *m, const char *state, int attempts,
+                            const char *reason)
+{
+    char key[16], val[192];
+    nvs_key(m->sha256, key, sizeof(key));
+    snprintf(val, sizeof(val), "%s|%d|%s", state, attempts, reason ? reason : "");
+    nvs_handle_t h;
+    if (nvs_open("dbota", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_str(h, key, val);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
 /* ─── Manifest ──────────────────────────────────────────────────────────── */
 
 static bool json_str(const cJSON *root, const char *key, char *dst, size_t cap)
@@ -153,15 +234,32 @@ static bool json_str(const cJSON *root, const char *key, char *dst, size_t cap)
 static bool read_manifest(manifest_t *m)
 {
     memset(m, 0, sizeof(*m));
-    FILE *f = fopen(MANIFEST_PATH, "rb");
-    if (!f) return false;
     char *buf = malloc(MANIFEST_MAX + 1);
-    if (!buf) {
+    if (!buf) return false;
+    size_t n = 0;
+    if (s_exfat) {
+        muse_exfat_file_t mf;
+        if (!s_ota_dir.first_cluster ||
+            !muse_exfat_find_in(&s_fs, &s_ota_dir, "manifest.json", &mf) ||
+            mf.size > MANIFEST_MAX) {
+            free(buf);
+            return false;
+        }
+        int64_t got = muse_exfat_read_head(&s_fs, &mf, (uint8_t *)buf, MANIFEST_MAX + 1);
+        if (got < 0) {
+            free(buf);
+            return false;
+        }
+        n = (size_t)got;
+    } else {
+        FILE *f = fopen(MANIFEST_PATH, "rb");
+        if (!f) {
+            free(buf);
+            return false;
+        }
+        n = fread(buf, 1, MANIFEST_MAX + 1, f);
         fclose(f);
-        return false;
     }
-    size_t n = fread(buf, 1, MANIFEST_MAX + 1, f);
-    fclose(f);
     bool ok = false;
     cJSON *root = NULL;
     if (n > 0 && n <= MANIFEST_MAX) {
@@ -194,6 +292,7 @@ static bool read_manifest(manifest_t *m)
         strlcpy(m->commit_short, m->commit, sizeof(m->commit_short));
     }
     cJSON_Delete(root);
+    if (ok) nvs_state_overlay(m);
     return ok;
 }
 
@@ -202,8 +301,10 @@ static bool read_manifest(manifest_t *m)
  * FAT rename cannot replace, so the old manifest is unlinked between
  * fsync of the temp and the rename. A power cut in that window loses
  * the manifest (safe: no update is acted on without one; re-stage). */
-static bool write_manifest_state(const char *state, int attempts, const char *reason)
+static bool write_manifest_state(const manifest_t *m, const char *state, int attempts,
+                                 const char *reason)
 {
+    if (s_exfat) return nvs_state_write(m, state, attempts, reason);
     FILE *f = fopen(MANIFEST_PATH, "rb");
     if (!f) return false;
     char *buf = malloc(MANIFEST_MAX + 1);
@@ -255,6 +356,73 @@ static bool write_manifest_state(const char *state, int attempts, const char *re
 
 static uint8_t s_chunk[CHUNK];   /* internal BSS: safe across flash writes */
 
+static void staged_path(const manifest_t *m, char *dst, size_t cap)
+{
+    snprintf(dst, cap, OTA_DIR "/%s", m->asset);
+}
+
+static bool staged_asset(const manifest_t *m, muse_exfat_file_t *out)
+{
+    return s_exfat && s_ota_dir.first_cluster &&
+           muse_exfat_find_in(&s_fs, &s_ota_dir, m->asset, out);
+}
+
+static bool staged_size(const manifest_t *m, uint32_t *size)
+{
+    if (s_exfat) {
+        muse_exfat_file_t f;
+        if (!staged_asset(m, &f) || f.size > UINT32_MAX) return false;
+        *size = (uint32_t)f.size;
+        return true;
+    }
+    char path[160];
+    staged_path(m, path, sizeof(path));
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    *size = (uint32_t)st.st_size;
+    return true;
+}
+
+/* Stream the staged .bin to a sink; false on any read error or if the
+ * sink refuses. Exact byte count is the caller's check. */
+static bool staged_stream(const manifest_t *m, muse_exfat_sink_fn sink, void *ctx)
+{
+    if (s_exfat) {
+        muse_exfat_file_t f;
+        if (!staged_asset(m, &f)) return false;
+        return muse_exfat_stream(&s_fs, &f, s_chunk, sizeof(s_chunk), sink, ctx) ==
+               (int64_t)f.size;
+    }
+    char path[160];
+    staged_path(m, path, sizeof(path));
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    size_t n;
+    bool ok = true;
+    while ((n = fread(s_chunk, 1, sizeof(s_chunk), fp)) > 0) {
+        if (!sink(ctx, s_chunk, n)) { ok = false; break; }
+    }
+    if (ferror(fp)) ok = false;
+    fclose(fp);
+    return ok;
+}
+
+static int64_t staged_head(const manifest_t *m, uint8_t *dst, size_t cap)
+{
+    if (s_exfat) {
+        muse_exfat_file_t f;
+        if (!staged_asset(m, &f)) return -1;
+        return muse_exfat_read_head(&s_fs, &f, dst, cap);
+    }
+    char path[160];
+    staged_path(m, path, sizeof(path));
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+    size_t n = fread(dst, 1, cap, fp);
+    fclose(fp);
+    return (int64_t)n;
+}
+
 /* Streaming SHA-256 via PSA (IDF 6 exposes no mbedtls/sha256.h here). */
 typedef struct {
     psa_hash_operation_t op;
@@ -279,27 +447,34 @@ static bool sha256_done(sha256_stream_t *s, uint8_t digest[32])
     return ok;
 }
 
-static bool sha256_file(const char *path, uint32_t expect_size, char hex_out[65],
-                        int progress_lo, int progress_hi)
+typedef struct {
+    sha256_stream_t *ctx;
+    uint32_t done;
+    uint32_t expect;
+    int lo, hi;
+} sha_sink_t;
+
+static bool sha_sink(void *vctx, const uint8_t *data, size_t len)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    sha_sink_t *c = vctx;
+    sha256_add(c->ctx, data, len);
+    c->done += (uint32_t)len;
+    if (c->done > c->expect) return false;
+    if (c->hi > c->lo && c->expect) {
+        set_progress(c->lo + (int)((uint64_t)(c->hi - c->lo) * c->done / c->expect));
+    }
+    return true;
+}
+
+static bool sha256_staged(const manifest_t *m, char hex_out[65],
+                          int progress_lo, int progress_hi)
+{
     sha256_stream_t ctx;
     sha256_begin(&ctx);
-    uint32_t done = 0;
-    size_t n;
-    bool ok = true;
-    while ((n = fread(s_chunk, 1, sizeof(s_chunk), f)) > 0) {
-        sha256_add(&ctx, s_chunk, n);
-        done += (uint32_t)n;
-        if (done > expect_size) { ok = false; break; }
-        if (progress_hi > progress_lo && expect_size) {
-            set_progress(progress_lo +
-                         (int)((uint64_t)(progress_hi - progress_lo) * done / expect_size));
-        }
-    }
-    if (ferror(f)) ok = false;
-    fclose(f);
+    sha_sink_t sink = {.ctx = &ctx, .expect = m->size, .lo = progress_lo, .hi = progress_hi};
+    bool ok = staged_stream(m, sha_sink, &sink);
+    uint32_t done = sink.done;
+    uint32_t expect_size = m->size;
     uint8_t digest[32];
     if (!sha256_done(&ctx, digest)) ok = false;
     if (!ok || done != expect_size) return false;
@@ -315,13 +490,11 @@ static bool sha256_file(const char *path, uint32_t expect_size, char hex_out[65]
 /* Image header + descriptor project from the staged file's first bytes:
  * magic 0xE9, chip_id at 12, descriptor magic at 0x20, project_name at
  * 0x20+48. Read-only. */
-static bool image_header(const char *path, uint16_t *chip_id, char *project, size_t cap)
+static bool image_header(const manifest_t *m, uint16_t *chip_id, char *project, size_t cap)
 {
     uint8_t head[0x70];
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    size_t n = fread(head, 1, sizeof(head), f);
-    fclose(f);
+    int64_t n = staged_head(m, head, sizeof(head));
+    if (n < 0) return false;
     if (n != sizeof(head) || head[0] != 0xE9) return false;
     uint32_t desc_magic;
     memcpy(&desc_magic, head + 0x20, sizeof(desc_magic));
@@ -330,11 +503,6 @@ static bool image_header(const char *path, uint16_t *chip_id, char *project, siz
     if (!memchr(head + 0x50, 0, 32)) return false;
     strlcpy(project, (const char *)head + 0x50, cap);
     return project[0] != 0;
-}
-
-static void staged_path(const manifest_t *m, char *dst, size_t cap)
-{
-    snprintf(dst, cap, OTA_DIR "/%s", m->asset);
 }
 
 /* Is this manifest a staged update for the neighbour slot (not for us,
@@ -375,12 +543,12 @@ static bool classify(const manifest_t *m, const esp_partition_t *foreign,
 /* ─── Check (screen enter) ──────────────────────────────────────────────── */
 
 /* The check must never wedge the screen: if SD mount/read has not
- * finished in 20 s, say so, resume the display, and let the worker
+ * finished in 8 s, say so, resume the display, and let the worker
  * finish (or hang) in the background without overwriting the status.
  * The staged update is untouched either way; backing out and
  * re-entering retries. Touch/back stay live throughout (display pause
  * only suppresses panel presents). */
-#define CHECK_TIMEOUT_US (20 * 1000000)
+#define CHECK_TIMEOUT_US (8 * 1000000)
 static void check_watchdog(void *arg)
 {
     (void)arg;
@@ -390,7 +558,7 @@ static void check_watchdog(void *arg)
     if (stale) s_check_timed_out = gen;
     unlock();
     if (!stale) return;
-    ESP_LOGW(TAG, "SD check gen %lu timed out after 20 s; resuming display, "
+    ESP_LOGW(TAG, "SD check gen %lu timed out after 8 s; resuming display, "
                   "staged update untouched", (unsigned long)gen);
     set_status(MUSE_DBOTA_UNAVAILABLE,
                "SD check timed out. Staged update untouched; back out and reopen "
@@ -419,6 +587,17 @@ static void check_worker(void *arg)
                  "SD mount failed (%s). Staged update untouched; back out and "
                  "reopen to retry.", esp_err_to_name(mount_err));
         set_status(MUSE_DBOTA_UNAVAILABLE, msg);
+    } else if (!open_source()) {
+        set_status(MUSE_DBOTA_UNAVAILABLE,
+                   "SD card filesystem not readable (not FAT/exFAT). "
+                   "Staged update untouched; back out to retry.");
+        lock();
+        if (s_screen_open) {
+            s_screen_ref = true;
+            mounted = false;
+        }
+        unlock();
+        if (mounted && muse_board->sd_unmount) muse_board->sd_unmount();
     } else {
         manifest_t m;
         char slot_project[32] = "";
@@ -430,13 +609,11 @@ static void check_worker(void *arg)
             /* Plausibility for the prompt only (size + header project);
              * the full SHA-256 re-verify runs after confirmation,
              * before any erase. Nothing on the card is modified here. */
-            char path[160];
-            staged_path(&m, path, sizeof(path));
-            struct stat st;
+            uint32_t asset_size = 0;
             uint16_t chip = 0;
             char image_project[32] = "";
-            if (stat(path, &st) != 0 || (uint32_t)st.st_size != m.size ||
-                !image_header(path, &chip, image_project, sizeof(image_project)) ||
+            if (!staged_size(&m, &asset_size) || asset_size != m.size ||
+                !image_header(&m, &chip, image_project, sizeof(image_project)) ||
                 strcmp(image_project, m.project) != 0) {
                 set_status(MUSE_DBOTA_FAILED,
                            "Staged update does not match its manifest; not applying.");
@@ -516,7 +693,18 @@ void muse_dualboot_ota_screen_exit(void)
     s_screen_open = false;
     bool release = s_screen_ref;
     s_screen_ref = false;
+    /* Backing out during a check is the escape hatch: it must work
+     * even if the SD work hangs forever. Mark the check timed out so
+     * nothing blocks switching, and resume the display now; the
+     * worker's own resume redraws again when it eventually finishes.
+     * An apply in progress is never cancelled this way. */
+    bool cancel_check = s_worker && s_status.state == MUSE_DBOTA_CHECKING;
+    if (cancel_check) s_check_timed_out = s_check_gen;
     unlock();
+    if (cancel_check) {
+        ESP_LOGW(TAG, "SD check cancelled by back-out; resuming display");
+        display_resume();
+    }
     /* Refcounted at the board: a running writer keeps the card mounted
      * until it finishes, then the rail powers down. */
     if (release && muse_board->sd_unmount) muse_board->sd_unmount();
@@ -550,14 +738,29 @@ static bool readback_matches(const esp_partition_t *part, uint32_t size, const c
     return strcasecmp(hex, sha_hex) == 0;
 }
 
-static void fail_apply(const char *reason, int attempts)
+static void fail_apply(const manifest_t *m, const char *reason, int attempts)
 {
     ESP_LOGW(TAG, "staged update not applied: %s", reason);
-    write_manifest_state("failed", attempts, reason);
+    write_manifest_state(m, "failed", attempts, reason);
     char msg[160];
     snprintf(msg, sizeof(msg), "Not applied: %s. Nothing was erased.", reason);
     /* Pre-erase refusals only; post-erase failures word their own message. */
     set_status(MUSE_DBOTA_FAILED, msg);
+}
+
+typedef struct {
+    esp_ota_handle_t handle;
+    uint32_t done;
+    uint32_t size;
+} ota_sink_t;
+
+static bool ota_sink(void *vctx, const uint8_t *data, size_t len)
+{
+    ota_sink_t *c = vctx;
+    if (esp_ota_write(c->handle, data, len) != ESP_OK) return false;
+    c->done += (uint32_t)len;
+    set_progress(30 + (int)(60ull * c->done / c->size));
+    return true;
 }
 
 static void apply_worker(void *arg)
@@ -576,6 +779,11 @@ static void apply_worker(void *arg)
         set_status(MUSE_DBOTA_UNAVAILABLE, msg);
         goto done;
     }
+    if (!open_source()) {
+        set_status(MUSE_DBOTA_UNAVAILABLE,
+                   "SD card filesystem not readable (not FAT/exFAT); nothing was erased.");
+        goto unmount;
+    }
     {
         manifest_t m;
         char slot_project[32] = "";
@@ -587,20 +795,17 @@ static void apply_worker(void *arg)
             set_status(MUSE_DBOTA_FAILED, "Staged update changed; reopen this screen.");
             goto unmount;
         }
-        char path[160];
-        staged_path(&m, path, sizeof(path));
-
         /* Re-verify everything before any erase: size, SHA-256, header. */
         set_status(MUSE_DBOTA_BUSY, "Verifying staged update...");
         set_progress(0);
-        struct stat st;
-        bool size_ok = stat(path, &st) == 0 && (uint32_t)st.st_size == m.size;
+        uint32_t asset_size = 0;
+        bool size_ok = staged_size(&m, &asset_size) && asset_size == m.size;
         char file_sha[65] = "";
-        bool sha_ok = size_ok && sha256_file(path, m.size, file_sha, 0, 30) &&
+        bool sha_ok = size_ok && sha256_staged(&m, file_sha, 0, 30) &&
                       strcasecmp(file_sha, m.sha256) == 0;
         uint16_t chip = 0;
         char image_project[32] = "";
-        bool header_ok = image_header(path, &chip, image_project, sizeof(image_project));
+        bool header_ok = image_header(&m, &chip, image_project, sizeof(image_project));
         muse_power_t power = muse_state_power();
         muse_dualboot_staged_check_t check = {
             .state = m.state,
@@ -634,7 +839,7 @@ static void apply_worker(void *arg)
                          m.project, m.commit_short);
                 set_status(MUSE_DBOTA_STAGED, msg);
             } else {
-                fail_apply(reason ? reason : "verification failed", m.attempts);
+                fail_apply(&m, reason ? reason : "verification failed", m.attempts);
             }
             goto unmount;
         }
@@ -652,8 +857,8 @@ static void apply_worker(void *arg)
                 break;
             }
             m.attempts++;
-            if (!write_manifest_state("writing", m.attempts, NULL)) {
-                write_reason = "could not update the manifest on SD";
+            if (!write_manifest_state(&m, "writing", m.attempts, NULL)) {
+                write_reason = "could not persist the attempt count";
                 m.attempts--;
                 break;
             }
@@ -669,21 +874,9 @@ static void apply_worker(void *arg)
                 write_reason = "could not start writing the slot";
                 continue;
             }
-            FILE *f = fopen(path, "rb");
-            uint32_t done = 0;
-            bool io_ok = f != NULL;
-            while (io_ok && done < m.size) {
-                size_t want = m.size - done < sizeof(s_chunk) ? m.size - done : sizeof(s_chunk);
-                size_t n = fread(s_chunk, 1, want, f);
-                if (n == 0 || esp_ota_write(handle, s_chunk, n) != ESP_OK) {
-                    io_ok = false;
-                    break;
-                }
-                done += (uint32_t)n;
-                set_progress(30 + (int)(60ull * done / m.size));
-            }
-            if (f) fclose(f);
-            if (!io_ok || done != m.size) {
+            ota_sink_t sink = {.handle = handle, .size = m.size};
+            bool io_ok = staged_stream(&m, ota_sink, &sink);
+            if (!io_ok || sink.done != m.size) {
                 esp_ota_abort(handle);
                 write_reason = "SD read or flash write failed";
                 continue;
@@ -706,7 +899,7 @@ static void apply_worker(void *arg)
             /* The neighbour slot may be partly written; Muse is intact
              * and still boots. The staged file is kept for a retry or
              * manual USB flash. */
-            write_manifest_state("failed", m.attempts, write_reason);
+            write_manifest_state(&m, "failed", m.attempts, write_reason);
             char msg[160];
             snprintf(msg, sizeof(msg),
                      "Update failed: %s. Muse is unaffected; the staged file is "
@@ -714,7 +907,7 @@ static void apply_worker(void *arg)
             set_status(MUSE_DBOTA_FAILED, msg);
             goto unmount;
         }
-        if (!write_manifest_state("written", m.attempts, NULL)) {
+        if (!write_manifest_state(&m, "written", m.attempts, NULL)) {
             ESP_LOGW(TAG, "slot written+verified but manifest state update failed");
         }
         set_progress(100);

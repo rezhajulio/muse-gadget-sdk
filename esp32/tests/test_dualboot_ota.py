@@ -164,7 +164,7 @@ class DataSafetySourceTest(unittest.TestCase):
 
     def test_no_data_partition_writes(self):
         for forbidden in ("nvs_flash_erase", "esp_partition_erase_range",
-                          "muse_nvs", "spiffs"):
+                          "spiffs"):
             self.assertNotIn(forbidden, self.writer)
 
     def test_writes_only_neighbour_slot(self):
@@ -213,7 +213,7 @@ class SdCheckCannotWedgeUiTest(unittest.TestCase):
 
     def test_sd_locks_and_commands_bounded(self):
         self.assertNotIn("xSemaphoreTake(s_sd_lock, portMAX_DELAY)", self.board)
-        self.assertIn("host.command_timeout_ms = 2000", self.board)
+        self.assertIn("host->command_timeout_ms = 2000", self.board)
         # Panel deselected before probing the card on the shared bus.
         self.assertIn("gpio_set_level(GPIO_NUM_15, 1)", self.board)
 
@@ -226,6 +226,155 @@ class SdCheckCannotWedgeUiTest(unittest.TestCase):
         self.assertIn("power-cycling rail and retrying", self.board)
         self.assertIn("SD mount failed (%s)", self.writer)
         self.assertNotIn("No SD card. Insert", self.writer)
+
+
+
+class ExfatStagedSourceTest(unittest.TestCase):
+    """21 Dec hardware, second round: worker finished in 2.75 s with
+    mount ESP_FAIL (FR_NO_FILESYSTEM) and the screen stayed on
+    'Checking...', back dead. Root causes: the card is exFAT and IDF
+    FatFs cannot mount exFAT; touch_task parked while paused. The
+    staged source is now a read-only exFAT reader (state in muse_nvs,
+    card never written) and touch never parks while awake."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.writer = WRITER.read_text()
+        cls.board = BOARD.read_text()
+        cls.ui = EINK_UI.read_text()
+
+    def test_touch_never_parks_while_awake(self):
+        touch = self.ui.split("static void touch_task", 1)[1].split("\n/* ", 1)[0]
+        # The only park is the battery-nap gate (paused AND dark).
+        self.assertIn("s_paused && s_dark", touch)
+        self.assertEqual(touch.count("portMAX_DELAY"), 2)  # park + touch lock
+
+    def test_resume_always_redraws(self):
+        self.assertIn("display resume requested", self.ui)
+
+    def test_exfat_fallback_and_nvs_state(self):
+        self.assertIn("sd_raw_init", self.board)
+        self.assertIn("sd_read_sectors", self.board)
+        self.assertIn("muse_exfat_open", self.writer)
+        self.assertIn('nvs_open("dbota"', self.writer)
+        # exFAT path never writes the card: manifest write is FAT-only.
+        self.assertIn("if (s_exfat) return nvs_state_write", self.writer)
+
+    def test_exfat_reader_fragmented_asset(self):
+        import struct
+        sec, spc, part = 512, 8, 2048
+        fat_lba, heap, clusters = 64, 128, 200
+        img = bytearray((part + heap + clusters * spc + 16) * sec)
+        mbr = bytearray(sec)
+        mbr[446 + 4] = 0x07
+        struct.pack_into("<I", mbr, 446 + 8, part)
+        mbr[510], mbr[511] = 0x55, 0xAA
+        img[0:sec] = mbr
+        boot = bytearray(sec)
+        boot[3:11] = b"EXFAT   "
+        struct.pack_into("<Q", boot, 72, heap + clusters * spc)
+        struct.pack_into("<I", boot, 80, fat_lba)
+        struct.pack_into("<I", boot, 88, heap)
+        struct.pack_into("<I", boot, 92, clusters)
+        struct.pack_into("<I", boot, 96, 2)
+        boot[108], boot[109], boot[110] = 9, 3, 1
+        img[part * sec:(part + 1) * sec] = boot
+        fat = {}
+
+        def clus(c):
+            return (part + heap + (c - 2) * spc) * sec
+
+        def entry(name, is_dir, first, size, contig=False):
+            out = bytearray()
+            nb = name.encode("utf-16-le")
+            n = (len(name) + 14) // 15
+            fe = bytearray(32)
+            fe[0], fe[1] = 0x85, 1 + n
+            struct.pack_into("<H", fe, 4, 0x10 if is_dir else 0x20)
+            out += fe
+            se = bytearray(32)
+            se[0], se[1], se[3] = 0xC0, 0x03 if contig else 0x01, len(name)
+            struct.pack_into("<Q", se, 8, size)
+            struct.pack_into("<I", se, 20, first)
+            struct.pack_into("<Q", se, 24, size)
+            out += se
+            for i in range(n):
+                ne = bytearray(32)
+                ne[0] = 0xC1
+                chunk = nb[i * 30:(i + 1) * 30]
+                ne[2:2 + len(chunk)] = chunk
+                out += ne
+            return bytes(out)
+
+        manifest = b'{"schema":1,"project":"Crossplay"}' * 3
+        asset = bytes((i * 7) % 251 for i in range(10000))
+        root = bytearray(32)
+        root[0] = 0x81
+        root += entry(".dualboot-ota", True, 3, spc * sec)
+        img[clus(2):clus(2) + len(root)] = root
+        fat[2] = 0xFFFFFFFF
+        d = entry("manifest.json", False, 4, len(manifest), True)
+        d += entry("crossplay-sticky-dev.bin", False, 6, len(asset))
+        img[clus(3):clus(3) + len(d)] = d
+        fat[3] = fat[4] = 0xFFFFFFFF
+        img[clus(4):clus(4) + len(manifest)] = manifest
+        cb = spc * sec
+        img[clus(6):clus(6) + cb] = asset[:cb]
+        img[clus(9):clus(9) + cb] = asset[cb:2 * cb]
+        img[clus(7):clus(7) + len(asset) - 2 * cb] = asset[2 * cb:]
+        fat[6], fat[9], fat[7] = 9, 7, 0xFFFFFFFF
+        fatsec = bytearray(64 * sec)
+        for c, v in fat.items():
+            struct.pack_into("<I", fatsec, c * 4, v)
+        img[(part + fat_lba) * sec:(part + fat_lba) * sec + len(fatsec)] = fatsec
+
+        harness = r"""
+#include <stdio.h>
+#include <string.h>
+#include "muse_exfat.h"
+static FILE *img;
+static bool rd(void *c, uint64_t lba, uint32_t n, uint8_t *dst) {
+    (void)c; fseek(img, (long)(lba * 512), SEEK_SET);
+    return fread(dst, 512, n, img) == n;
+}
+static bool sink(void *c, const uint8_t *d, size_t n) {
+    return fwrite(d, 1, n, (FILE *)c) == n;
+}
+int main(int argc, char **argv) {
+    img = fopen(argv[1], "rb");
+    muse_exfat_t fs;
+    if (!muse_exfat_open(&fs, rd, NULL)) return 2;
+    muse_exfat_file_t dir, mf, af;
+    if (!muse_exfat_find(&fs, fs.root_cluster, ".dualboot-ota", &dir)) return 3;
+    if (!muse_exfat_find_in(&fs, &dir, "MANIFEST.JSON", &mf)) return 4;
+    uint8_t buf[512];
+    int64_t n = muse_exfat_read_head(&fs, &mf, buf, sizeof buf);
+    printf("manifest %lld %.*s\n", (long long)n, (int)n, buf);
+    if (!muse_exfat_find_in(&fs, &dir, "crossplay-sticky-dev.bin", &af)) return 5;
+    FILE *out = fopen(argv[2], "wb");
+    static uint8_t chunk[4096];
+    int64_t got = muse_exfat_stream(&fs, &af, chunk, sizeof chunk, sink, out);
+    fclose(out);
+    printf("asset %lld\n", (long long)got);
+    return got == (int64_t)af.size ? 0 : 6;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            (td / "card.img").write_bytes(img)
+            (td / "harness.c").write_text(harness)
+            muse_dir = ROOT / "components/muse"
+            subprocess.run(
+                ["cc", "-Wall", "-Wextra", "-I", str(muse_dir),
+                 str(td / "harness.c"), str(muse_dir / "muse_exfat.c"),
+                 "-o", str(td / "harness")],
+                check=True, capture_output=True, text=True)
+            run = subprocess.run([str(td / "harness"), str(td / "card.img"),
+                                  str(td / "out.bin")],
+                                 check=True, capture_output=True, text=True)
+            self.assertIn("manifest 102", run.stdout)
+            self.assertIn("asset 10000", run.stdout)
+            self.assertEqual((td / "out.bin").read_bytes(), asset)
 
 
 if __name__ == "__main__":

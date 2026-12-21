@@ -280,6 +280,15 @@ typedef struct {
      * rail down at zero. Normal operation never mounts. NULL: no card. */
     esp_err_t (*sd_mount)(void);
     void (*sd_unmount)(void);
+    /* Raw sector access when the card mounted but its filesystem is not
+     * FAT (exFAT: IDF FatFs has FF_FS_EXFAT=0, so the VFS mount fails
+     * FR_NO_FILESYSTEM on every SDXC card). sd_mount still succeeds in
+     * that case with the card initialised for raw reads; sd_raw_ready
+     * says the VFS path is absent and the caller must use its own
+     * read-only filesystem reader (muse_exfat.h). 512-byte sectors.
+     * NULL: no raw path. */
+    bool (*sd_raw_ready)(void);
+    esp_err_t (*sd_read_sectors)(uint64_t lba, uint32_t count, uint8_t *dst);
     /* What "charged" is for Display > Sleep when charged
      * (muse_charged.h): MUSE_CHARGED_DONE where read_power fills charge_done
      * from the charger's done or termination status, MUSE_CHARGED_PERCENT

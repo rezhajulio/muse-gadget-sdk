@@ -27,8 +27,10 @@
 extern "C" {
 #endif
 
-/* muse_board_t.display_pause for FreeInk boards: stops drawing and touch
- * polling while the chip naps. The panel keeps showing what it showed. */
+/* muse_board_t.display_pause for FreeInk boards: stops drawing while the
+ * chip naps or SD work uses the panel's SPI bus. Touch keeps polling (it
+ * is I2C, independent of that bus), so back/taps are never wedged by a
+ * pause. The panel keeps showing what it showed until the resume redraw. */
 void muse_eink_display_pause(bool pause);
 
 #ifdef __cplusplus

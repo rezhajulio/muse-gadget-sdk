@@ -31,9 +31,11 @@
 #include "muse_power_test_board.h"
 #endif
 #if CONFIG_MUSE_STICKY_SD
+#include <stdlib.h>
 #include "driver/spi_master.h"
 #include "driver/sdspi_host.h"
 #include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
 #endif
 
 #define SCREEN_W 480
@@ -47,6 +49,7 @@ static esp_lcd_touch_handle_t s_touch;
 static i2s_chan_handle_t s_mic;
 #if CONFIG_MUSE_STICKY_SD
 static sdmmc_card_t *s_card;
+static bool s_sd_vfs;   /* true: FAT mounted at /sdcard; false: raw card only (exFAT) */
 static SemaphoreHandle_t s_sd_lock;
 static int s_sd_refs;   /* update screen + writer; unmount at zero */
 #endif
@@ -250,6 +253,77 @@ static int touch_read(int16_t *x, int16_t *y)
 }
 
 #if CONFIG_MUSE_STICKY_SD
+static void sd_host_config(sdmmc_host_t *host, sdspi_device_config_t *slot)
+{
+    *host = (sdmmc_host_t)SDSPI_HOST_DEFAULT();
+    host->slot = SPI2_HOST;
+    host->max_freq_khz = 10000;   /* shared panel bus: vendor-conservative clock */
+    host->command_timeout_ms = 2000;   /* every card command bounded */
+    *slot = (sdspi_device_config_t)SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot->host_id = SPI2_HOST;
+    slot->gpio_cs = GPIO_NUM_8;
+}
+
+static void sd_rail_cycle(void)
+{
+    gpio_set_level(GPIO_NUM_10, 0);
+    vTaskDelay(pdMS_TO_TICKS(150));
+    gpio_set_level(GPIO_NUM_15, 1);
+    gpio_set_level(GPIO_NUM_8, 1);
+    gpio_set_level(GPIO_NUM_10, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
+}
+
+/* Initialise the card for raw sector reads, no filesystem mount. This
+ * is the exFAT path: IDF FatFs cannot mount exFAT (FF_FS_EXFAT=0), so
+ * the VFS mount fails FR_NO_FILESYSTEM on SDXC cards even though the
+ * card itself answers fine. The caller reads staged files through
+ * muse_exfat.h; nothing writes to the card. Caller holds s_sd_lock. */
+static esp_err_t sd_raw_init(void)
+{
+    sdmmc_host_t host;
+    sdspi_device_config_t slot;
+    sd_host_config(&host, &slot);
+    sdmmc_card_t *card = calloc(1, sizeof(*card));
+    if (!card) return ESP_ERR_NO_MEM;
+    int handle = -1;
+    esp_err_t err = sdspi_host_init_device(&slot, &handle);
+    if (err == ESP_OK) {
+        host.slot = handle;
+        err = sdmmc_card_init(&host, card);
+    }
+    if (err != ESP_OK) {
+        sdspi_host_deinit();
+        free(card);
+        return err;
+    }
+    if (card->csd.sector_size != 512) {
+        ESP_LOGW(TAG, "SD raw: sector size %d unsupported", card->csd.sector_size);
+        sdspi_host_deinit();
+        free(card);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    s_card = card;
+    s_sd_vfs = false;
+    ESP_LOGI(TAG, "SD card raw-initialised (exFAT path): %llu sectors",
+             (unsigned long long)card->csd.capacity);
+    return ESP_OK;
+}
+
+static void sd_release_locked(void)
+{
+    if (!s_card) return;
+    if (s_sd_vfs) {
+        esp_vfs_fat_sdcard_unmount("/sdcard", s_card);   /* frees the card */
+    } else {
+        sdspi_host_deinit();
+        free(s_card);
+    }
+    s_card = NULL;
+    s_sd_vfs = false;
+    gpio_set_level(GPIO_NUM_10, 0);   /* rail back off */
+}
+
 /* Mount the card at /sdcard, FAT, never formatting it. Refcounted: the
  * update screen holds one reference, the writer another, so leaving the
  * screen mid-write cannot unmount under the writer. The rail is powered
@@ -283,20 +357,11 @@ static esp_err_t sd_mount(void)
         if (attempt) {
             ESP_LOGW(TAG, "SD mount attempt 1 failed (%s); power-cycling rail and retrying",
                      esp_err_to_name(err));
-            gpio_set_level(GPIO_NUM_10, 0);
-            vTaskDelay(pdMS_TO_TICKS(150));
-            gpio_set_level(GPIO_NUM_15, 1);
-            gpio_set_level(GPIO_NUM_8, 1);
-            gpio_set_level(GPIO_NUM_10, 1);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            sd_rail_cycle();
         }
-        sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-        host.slot = SPI2_HOST;
-        host.max_freq_khz = 10000;   /* shared panel bus: vendor-conservative clock */
-        host.command_timeout_ms = 2000;   /* every card command bounded */
-        sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
-        slot.host_id = SPI2_HOST;
-        slot.gpio_cs = GPIO_NUM_8;
+        sdmmc_host_t host;
+        sdspi_device_config_t slot;
+        sd_host_config(&host, &slot);
         const esp_vfs_fat_sdmmc_mount_config_t config = {
             .format_if_mount_failed = false,   /* never format: books live here */
             .max_files = 4,
@@ -304,9 +369,28 @@ static esp_err_t sd_mount(void)
         err = esp_vfs_fat_sdspi_mount("/sdcard", &host, &slot, &config, &s_card);
     }
     if (err == ESP_OK) {
+        s_sd_vfs = true;
         s_sd_refs = 1;
         ESP_LOGI(TAG, "SD card mounted at /sdcard in %d ms (on demand)",
                  (int)((esp_timer_get_time() - t) / 1000));
+    } else if (!detect) {
+        /* FAT mount failed but the card may be exFAT (FR_NO_FILESYSTEM
+         * on hardware 2026-12-21): initialise it raw and let the
+         * caller's read-only exFAT reader judge. Only a card that
+         * does not answer at all is a mount failure. */
+        ESP_LOGW(TAG, "SD FAT mount failed (%s); trying raw exFAT path", esp_err_to_name(err));
+        s_card = NULL;
+        sd_rail_cycle();
+        err = sd_raw_init();
+        if (err == ESP_OK) {
+            s_sd_refs = 1;
+            ESP_LOGI(TAG, "SD raw path ready in %d ms (on demand)",
+                     (int)((esp_timer_get_time() - t) / 1000));
+        } else {
+            gpio_set_level(GPIO_NUM_10, 0);
+            ESP_LOGW(TAG, "SD mount failed after %d ms: %s",
+                     (int)((esp_timer_get_time() - t) / 1000), esp_err_to_name(err));
+        }
     } else {
         s_card = NULL;
         gpio_set_level(GPIO_NUM_10, 0);
@@ -329,12 +413,22 @@ static void sd_unmount(void)
     }
     if (s_sd_refs > 0) s_sd_refs--;
     if (s_sd_refs == 0 && s_card) {
-        esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
-        s_card = NULL;
-        gpio_set_level(GPIO_NUM_10, 0);   /* rail back off */
+        sd_release_locked();
         ESP_LOGI(TAG, "SD card unmounted, rail off");
     }
     xSemaphoreGive(s_sd_lock);
+}
+
+static bool sd_raw_ready(void)
+{
+    return s_card && !s_sd_vfs;
+}
+
+static esp_err_t sd_read_sectors(uint64_t lba, uint32_t count, uint8_t *dst)
+{
+    if (!s_card || s_sd_vfs) return ESP_ERR_INVALID_STATE;
+    if (lba + count > s_card->csd.capacity) return ESP_ERR_INVALID_ARG;
+    return sdmmc_read_sectors(s_card, dst, (size_t)lba, count);
 }
 #endif
 
@@ -449,10 +543,8 @@ static esp_err_t power_off(void)
 #if CONFIG_MUSE_STICKY_SD
     if (s_sd_lock && xSemaphoreTake(s_sd_lock, pdMS_TO_TICKS(3000)) == pdTRUE) {
         if (s_card) {
-            esp_vfs_fat_sdcard_unmount("/sdcard", s_card);
-            s_card = NULL;
+            sd_release_locked();
             s_sd_refs = 0;
-            gpio_set_level(GPIO_NUM_10, 0);
         }
         xSemaphoreGive(s_sd_lock);
     }
@@ -496,6 +588,8 @@ static const muse_board_t s_board = {
 #if CONFIG_MUSE_STICKY_SD
     .sd_mount = sd_mount,
     .sd_unmount = sd_unmount,
+    .sd_raw_ready = sd_raw_ready,
+    .sd_read_sectors = sd_read_sectors,
 #endif
     .charged = MUSE_CHARGED_DONE,   /* the BQ27220's FC bit; MUSE_CHARGED_PERCENT for the % fallback */
     .power_off = power_off,

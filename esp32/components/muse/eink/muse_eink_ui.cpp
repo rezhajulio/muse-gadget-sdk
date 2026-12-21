@@ -290,12 +290,24 @@ static void touch_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (s_paused) {
-            if (s_touch.mic) {
-                muse_input_touch_talk(false);
-                s_touch.mic = false;
-                s_touch.swallow = true;
-            }
+        /* Never park on s_paused: the touch controller is I2C, independent
+         * of the SPI bus the panel and SD card share, so pausing presents
+         * for SD work must not stop touch/back being read -- a slow or
+         * hung SD check would otherwise wedge the screen it is checking
+         * from. ui_task still suppresses presenting while paused, and a
+         * held mic press still ends the moment the pause lands (here, not
+         * only on the next successful read: mic_available() is false
+         * while paused, and the press must not become a Settings tap). */
+        if (s_paused && s_touch.mic) {
+            muse_input_touch_talk(false);
+            s_touch.mic = false;
+            s_touch.swallow = true;
+        }
+        if (s_paused && s_dark) {
+            /* Battery nap (display_pause from muse_input's update_power):
+             * the screen is dark and nobody is backing out of anything,
+             * so park for light sleep. Resume notifies this task. The
+             * SD-check pause is awake and never reaches here. */
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
@@ -1094,8 +1106,19 @@ static void ui_task(void *arg)
             image_hide();
             set_page(false);
         }
-        if (s_settings && now >= next_settings_tick) {
-            next_settings_tick = now + (muse_board->frame_ms > 0 ? muse_board->frame_ms : 1000) / 1000.0f;
+        /* Settings status is read on its tick cadence, and also ahead of
+         * any requested draw (a resume, a tap, a back): the frame about
+         * to be presented must carry the current status note, not the one
+         * from before the pause/tap that requested it. An early tick
+         * leaves next_settings_tick alone, so the cadence itself doesn't
+         * drift or starve under frequent draw requests; settings_tick()
+         * only flags what actually changed, so running it twice close
+         * together is harmless. */
+        bool settings_tick_due = s_settings && now >= next_settings_tick;
+        if (settings_tick_due || (s_settings && s_draw_now.load())) {
+            if (settings_tick_due) {
+                next_settings_tick = now + (muse_board->frame_ms > 0 ? muse_board->frame_ms : 1000) / 1000.0f;
+            }
             if (settings_tick()) s_draw_now = true;
         }
 
@@ -1265,14 +1288,29 @@ extern "C" void muse_eink_display_pause(bool pause)
          * wedged UI cannot hang the caller forever. From ui_task itself
          * there is nothing to wait for: presenting happens only there,
          * so the caller is already serialized with the panel. */
+        ESP_LOGI(TAG, "display pause requested");
         if (s_task && xTaskGetCurrentTaskHandle() != s_task) {
             int64_t t = esp_timer_get_time();
             xTaskNotifyGive(s_task);
             bool acked = s_pause_ack && xSemaphoreTake(s_pause_ack, pdMS_TO_TICKS(5000)) == pdTRUE;
             ESP_LOGI(TAG, "display pause %s in %d ms", acked ? "acked" : "TIMED OUT (proceeding)",
                      (int)((esp_timer_get_time() - t) / 1000));
+        } else {
+            ESP_LOGI(TAG, "display pause: no ack wait (%s)", s_task ? "called from ui_task" : "UI not started");
         }
-    } else if (!pause && was_paused) {
+    } else if (pause) {
+        ESP_LOGI(TAG, "display pause requested (already paused)");
+    } else {
+        /* Resume unconditionally, even if this call finds the display
+         * already unpaused: a watchdog or an earlier resume may have
+         * cleared s_paused without the frame ever being redrawn, and a
+         * no-op here would leave that stale frame (e.g. "Checking...")
+         * on the panel with nothing scheduled to replace it. Waking
+         * both tasks and requesting a clean refresh + draw is harmless
+         * when nothing was paused. If the screen is dark, ui_task holds
+         * the request until it wakes. */
+        ESP_LOGI(TAG, "display resume requested (was %s): clean refresh + draw",
+                 was_paused ? "paused" : "not paused");
         s_pause_acked = false;
         if (s_task) xTaskNotifyGive(s_task);
         if (s_touch_task) xTaskNotifyGive(s_touch_task);
