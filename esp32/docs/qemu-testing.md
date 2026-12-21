@@ -84,7 +84,7 @@ config) with `-B build-qemu-sticky`.
 QEMU boots a single merged flash file. For the dual-boot test we
 assembled a 16 MB image mimicking the target device layout (our
 example: partition table at `0x8000`, `app0` at `0x10000`, `app1` at
-`0x650000`, `muse_nvs` at `0xff0000` — see
+`0x800000` (table v3), `muse_nvs` at `0xff0000` — see
 `partitions_sticky_dualboot.csv`):
 
 | Offset | Content |
@@ -93,7 +93,7 @@ example: partition table at `0x8000`, `app0` at `0x10000`, `app1` at
 | `0x8000` | partition table (`partition_table/partition-table.bin`) |
 | `0xe000` | otadata image selecting the Muse slot |
 | `0x10000` | foreign firmware in `app0` (see stub below) |
-| `0x650000` | QEMU-variant Muse build in `app1` |
+| `0x800000` | QEMU-variant Muse build in `app1` |
 | elsewhere | `0xFF` (erased) |
 
 Assembly was a small script (manual step, not in-tree): create a
@@ -165,7 +165,7 @@ Smoke test (single slot):
 Dual-boot layout test:
 
 - Bootloader prints the expected partition table and
-  `Loaded app from partition at offset 0x650000` (Muse slot selected
+  `Loaded app from partition at offset 0x800000` (Muse slot selected
   by otadata seq=2).
 - `muse_dualboot: dual boot: other slot 'app0' holds
   'crosspoint-stub'; OTA self-update disabled, Settings > Switch

@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Rezha Julio
 # SPDX-License-Identifier: Apache-2.0
-# Rezha's reTerminal Sticky dual-boot layout. Base layout confirmed from his
-# 2026-12-15 dump. The shared 0x5000 nvs partition is full of
+# Rezha's reTerminal Sticky dual-boot layout, table v3 (migrated on his
+# device 2026-12-16/17): CrossPlay app0 @0x10000, Muse app1 @0x800000,
+# 0x7f0000 each, no spiffs. The shared 0x5000 nvs partition is full of
 # factory/CrossPoint/Wi-Fi entries and Muse pairing failed with
 # ESP_ERR_NVS_NOT_ENOUGH_SPACE, so Muse gets its own muse_nvs.
 # muse_nvs reuses the former coredump slot at 0xff0000 (64K): the
@@ -9,11 +10,10 @@
 # partition beyond 0x1000000, even though the chip is 32 MB (verified
 # on hardware 2026-12-15: "partition 6 invalid - offset 0x1000000 size
 # 0x20000 exceeds flash chip size 0x1000000").
-# Partition table at 0x8000. app0/app1/spiffs offsets unchanged.
+# Partition table at 0x8000. nvs/otadata/muse_nvs offsets unchanged from v2.
 # Name,    Type, SubType, Offset,   Size,    Flags
 nvs,       data, nvs,     0x9000,   0x5000,
 otadata,   data, ota,     0xe000,   0x2000,
-app0,      app,  ota_0,   0x10000,  0x640000,
-app1,      app,  ota_1,   0x650000, 0x640000,
-spiffs,    data, spiffs,  0xc90000, 0x360000,
+app0,      app,  ota_0,   0x10000,  0x7f0000,
+app1,      app,  ota_1,   0x800000, 0x7f0000,
 muse_nvs,  data, nvs,     0xff0000, 0x10000,

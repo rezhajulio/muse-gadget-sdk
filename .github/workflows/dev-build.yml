@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Rezha Julio
 # SPDX-License-Identifier: Apache-2.0
 # Fork CI: every push to dev builds the reTerminal Sticky dual-boot
-# profile (CrossPoint in app0, Muse in app1) and uploads the app binary.
+# profile (CrossPlay in app0, Muse in app1, table v3) and uploads the
+# app binary plus manifest.json for staged dual-boot OTA.
 # No SDK token is embedded; the token is entered over serial on device.
 name: Dev build (Sticky dual boot)
 
@@ -71,6 +72,13 @@ jobs:
           key: ccache-sticky-dualboot-${{ github.sha }}
           restore-keys: ccache-sticky-dualboot-
 
+      # Embedded in the firmware (full commit + build date) and reused
+      # verbatim as the manifest's built_at, so they always agree.
+      - name: Build info
+        run: |
+          echo "MUSE_BUILD_COMMIT=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "MUSE_BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
       - name: Configure (fetch managed components)
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
@@ -100,7 +108,10 @@ jobs:
           mkdir -p out
           cp build-sticky-dualboot/muse-gadget.bin "out/muse-sticky-dualboot-${short}.bin"
           cp build-sticky-dualboot/partition_table/partition-table.bin "out/partition-table-sticky-dualboot-${short}.bin"
-          sha256sum out/*.bin | tee out/SHA256SUMS.txt
+          python3 tools/make_dualboot_manifest.py "out/muse-sticky-dualboot-${short}.bin" \
+            --commit "$GITHUB_SHA" --built-at "$MUSE_BUILT_AT" --out out/manifest.json
+          cat out/manifest.json
+          sha256sum out/*.bin out/manifest.json | tee out/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -117,13 +128,15 @@ jobs:
           short="${GITHUB_SHA::7}"
           cat > out/release-notes.md <<NOTES
           Rolling dev build of Muse Gadget firmware for reTerminal Sticky
-          (dual boot: CrossPoint in app0, Muse in app1).
+          (dual boot: CrossPlay in app0, Muse in app1, table v3).
           Commit: ${GITHUB_SHA}
 
-          Flash the app .bin app-only to app1 (0x650000), baud 230400:
+          Flash the app .bin app-only to app1 (0x800000), baud 230400:
 
-              esptool --chip esp32s3 -p PORT -b 230400 write-flash 0x650000 muse-sticky-dualboot-${short}.bin
+              esptool --chip esp32s3 -p PORT -b 230400 write-flash 0x800000 muse-sticky-dualboot-${short}.bin
 
+          manifest.json describes this build for staged dual-boot OTA
+          (project muse-gadget, slot app1, min_table v3).
           Flash the partition table bin to 0x8000 only when the layout changes.
           Do NOT flash the CI artifact zip; download the .bin assets here.
           No SDK token is embedded in this build; enter it over serial.
@@ -132,6 +145,7 @@ jobs:
           gh release create dev-latest \
             "out/muse-sticky-dualboot-${short}.bin" \
             "out/partition-table-sticky-dualboot-${short}.bin" \
+            out/manifest.json \
             out/SHA256SUMS.txt \
             --prerelease --target "$GITHUB_SHA" \
             --title "Muse Sticky dual-boot dev (${short})" \
