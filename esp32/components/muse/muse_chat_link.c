@@ -122,6 +122,10 @@ static char s_finals[LINK_QUEUED][80];
 /* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
 static char s_retract[LINK_IDS][80];
 static unsigned s_retract_count;
+/* A final taken for the note's named another request this turn: when the voice task has nothing of the reply shown nor
+ * any final of it left (answered()), whenever it looks, the turn waits on for its answer. Kept until the turn ends,
+ * whatever comes or goes after it, so no order of rows and looks undoes it. */
+static bool s_unreplied;
 
 /* A list of n ids, the newest last. */
 static bool ids_in(char (*ids)[80], unsigned n, const char *id)
@@ -690,6 +694,15 @@ static bool finished(const char *msg)
     return id_in(s_queued, msg) || id_in(s_finals, msg);
 }
 
+/* Any final of the reply with the voice task, or waiting for it. */
+static bool answered(void)
+{
+    for (unsigned i = 0; i < LINK_QUEUED; i++) {
+        if (s_queued[i][0] || s_finals[i][0]) return true;
+    }
+    return false;
+}
+
 /* Called with the receive lock held; never waits on the voice task. */
 /* A message whose final went to the voice task: that final goes if it's still waiting, and the voice task takes back
  * whatever it showed of it. */
@@ -766,8 +779,12 @@ static void subscription_event(void)
         strlcpy(s_row.after, after, sizeof(s_row.after));
     }
     if (!related(&s_row)) {
-        /* Taken for the note before, it names another request now: what went to the voice task of it goes too. */
-        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && finished(s_row.msg)) take_back(s_row.msg);
+        /* Taken for the note before, it names another request now: what went to the voice task of it goes too, and the
+         * voice task sees whether anything else of the reply is left. */
+        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && finished(s_row.msg)) {
+            take_back(s_row.msg);
+            s_unreplied = true;
+        }
         return;
     }
     /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
@@ -852,7 +869,7 @@ static void subscription_event(void)
                 if (!s_row.reply_to[0]) {   /* nor does a row without a parent drop the one its message had */
                     strlcpy(s_row.reply_to, s_pending[i].reply_to, sizeof(s_row.reply_to));
                 }
-                if (!s_row.after[0]) {
+                if (s_pending[i].after[0]) {   /* nor where it first came (a later row comes after newer user rows) */
                     strlcpy(s_row.after, s_pending[i].after, sizeof(s_row.after));
                 }
                 s_pending[i] = s_row;
@@ -962,6 +979,7 @@ static void rx_clear(rx_t *rx)
         memset(s_finals, 0, sizeof(s_finals));
         memset(s_gone, 0, sizeof(s_gone));
         s_retract_count = 0;
+        s_unreplied = false;
     }
 }
 
@@ -1245,14 +1263,19 @@ static void on_row(row_t *r)
         s_turn.t_reply = esp_timer_get_time();
         return;
     }
+    /* Taken back since the voice task took it (its row named another request, or emptied it): none of it shows, nor
+     * is it the answer. Otherwise its take-back counts from here, under the same lock, whatever came and went while it
+     * waited (a ninth evicting it); the oldest message's text goes first when the reply holds LINK_IDS (whatever it
+     * holds can be taken back): not shown now. */
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    bool live = finished(r->msg);
+    bool evict = live && r->text[0] && s_turn.seen_count == LINK_IDS;
+    if (evict) id_remove(s_queued, s_turn.seen[0]);
+    if (live && r->text[0]) id_add(s_queued, r->msg);
+    xSemaphoreGive(s_rx_lock);
+    if (!live) return;
     if (r->text[0]) {
-        if (s_turn.seen_count == LINK_IDS) {
-            /* The oldest message's text goes with it (whatever the reply holds can be taken back): not shown now. */
-            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            id_remove(s_queued, s_turn.seen[0]);
-            xSemaphoreGive(s_rx_lock);
-            forget_seen(0);
-        }
+        if (evict) forget_seen(0);
         size_t at = strlen(s_turn.text);
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
         size_t from = strlen(s_turn.text);
@@ -1270,14 +1293,11 @@ static void on_row(row_t *r)
         muse_review_drop(r->msg);   /* a reply kept before (one that didn't fit, given again) is kept once */
         muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif
-        /* Its take-back counts while it's shown, whatever came and went while it waited (a ninth evicting it). */
-        xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-        if (shown) {
-            id_add(s_queued, r->msg);
-        } else {
+        if (!shown) {   /* nothing of it to take back */
+            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             id_remove(s_queued, r->msg);
+            xSemaphoreGive(s_rx_lock);
         }
-        xSemaphoreGive(s_rx_lock);
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);
         if (!s_turn.replied || s_turn.quiet) {
             s_turn.t_show = esp_timer_get_time();   /* the reading clock starts at the first text shown */
@@ -1350,17 +1370,24 @@ static void pump(void)
     }
     if (s_turn.phase == T_REPLY) {
         /* Take-backs and finals taken together, take-backs first: a final for the same message after one is its
-         * text again (an emptied row drops a waiting final of its message, so the one left came after it). */
+         * text again (an emptied row drops a waiting final of its message, so the one left came after it). Once
+         * there's nothing left to take, every final taken has been shown or dropped, and under the same lock: after a
+         * final that turned out another request's, a reply with nothing of it shown and no final of it left was never
+         * answered, and the turn waits again. */
         static char retract_ids[LINK_IDS][80];   /* voice task only */
         static row_t finals[2];   /* avoid a large stack frame */
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             unsigned retracts = s_retract_count, count = s_pending_count;
+            bool unreplied = !retracts && !count && s_unreplied && !answered() && !s_turn.text[0];
             memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
             memcpy(finals, s_pending, sizeof(finals[0]) * count);
             s_retract_count = s_pending_count = 0;
             xSemaphoreGive(s_rx_lock);
-            if (!retracts && !count) break;
+            if (!retracts && !count) {
+                if (unreplied) s_turn.replied = s_turn.quiet = false;
+                break;
+            }
             for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
             for (unsigned i = 0; i < count; i++) on_row(&finals[i]);
         }

@@ -56,7 +56,9 @@ class ChatLinkErrors(unittest.TestCase):
 typedef int SemaphoreHandle_t;
 static int xSemaphoreCreateMutex(void) { return 1; }
 static void xSemaphoreTake(int lock, int wait) { (void)lock; (void)wait; }
-static void xSemaphoreGive(int lock) { (void)lock; }
+/* Run as the lock is let go: what Link's session task does between two steps of the voice task. */
+static void (*on_give)(void);
+static void xSemaphoreGive(int lock) { (void)lock; if (on_give) on_give(); }
 static void vTaskDelay(int ticks) { (void)ticks; }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
 /* The review copy as the replies kept, by message: what the chat keeps and takes back. */
@@ -492,6 +494,21 @@ static void three_foreign_rows_then_the_first_ones_done_before_the_ack(void) {
     note_ack();
     pump();
     assert(!s_turn.replied);
+}
+/* Before the ACK: another client's row, a reply's done naming no request, our row, then that reply's row naming none
+ * (widgets only, or its text again): still another's, judged where its done came. Our own answer shows. */
+static void a_parentless_row_after_our_row_is_judged_where_its_done_came(void) {
+    for (int text = 0; text < 2; text++) {
+        begin(); release();
+        numbered(981,"message.user","phone","","Sent from the app");
+        numbered(7,"delta.message_done","r","","Phone answer");
+        numbered(982,"message.user","note","","What time is it?");
+        final("r","", text ? "Phone answer" : "[[hatch_widget:w]]");
+        note_ack(); pump();
+        assert(!s_turn.replied && !s_turn.text[0]);
+        final("b","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
 }
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
@@ -1218,6 +1235,210 @@ static void a_widget_only_final_named_anothers_or_emptied_goes(void) {
         muse_chat_turn_cancel();
     }
 }
+/* After the ACK, a final naming no request (widgets only, or text), taken by the voice task, then its row naming
+ * another request: it was never the answer, and the turn waits for its own. */
+static void a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(void) {
+    for (int text = 0; text < 2; text++) {
+        now = 1000000;
+        begin(); release(); note_ack();
+        delta("message_done","a","", text ? "Hello" : "[[hatch_widget:w]]");
+        pump(); assert(s_turn.replied);
+        final("a","other", text ? "Hello" : "[[hatch_widget:w]]");
+        pump(); now += 4000000; pump();
+        assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+        final("b","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
+}
+/* The same with our next final waiting when the first's row names another request, then that final emptied, all before
+ * the voice task looks: nothing of the reply is left, and the turn waits for its answer. A newer final after the
+ * emptied one is the answer. */
+static void a_final_emptied_after_a_take_back_keeps_the_turn_waiting(void) {
+    for (int newer = 0; newer < 2; newer++) {
+        now = 1000000;
+        begin(); release(); note_ack();
+        delta("message_done","a","","Hello");
+        pump(); assert(s_turn.replied && !strcmp(s_turn.text,"Hello"));
+        final("b","note","Draft"); final("a","other","Hello"); final("b","note","");
+        if (newer) { final("c","note","Noon"); assert_replied("Noon"); muse_chat_turn_cancel(); continue; }
+        pump(); now += 4000000; pump();
+        assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+        final("c","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
+}
+/* Rows that come as the voice task lets go of the lock, the gives-th time since it took the waiting finals: 1 between
+ * taking them and on_row(), 2 as on_row() records the first as shown, before it shows it. */
+static void (*as_taken)(void);
+static int gives;
+static void when_taken(void) {
+    if (s_pending_count || --gives) return;   /* not taken yet (it read the stream's status), or not that far */
+    on_give = NULL;
+    as_taken();
+}
+static void a_named_anothers(void) { final("a","other","Hello"); }
+static void a_named_anothers_and_b_emptied(void) { final("a","other","Hello"); final("b","note",""); }
+/* A final naming no request, its row naming another request before the voice task takes it, as it takes it, as it
+ * starts showing it or after it showed it: it's never the answer, and the turn waits for its own. So with our next
+ * final taken then and its row emptying it: nothing of the reply is left. */
+static void a_final_named_anothers_as_the_voice_task_takes_it_keeps_the_turn_waiting(void) {
+    for (int at = 0; at < 4; at++) {
+        for (int emptied = 0; emptied < 2; emptied++) {
+            now = 1000000;
+            begin(); release(); note_ack();
+            delta("message_done","a","","Hello");
+            if (emptied) {
+                pump(); assert(s_turn.replied && !strcmp(s_turn.text,"Hello"));
+                final("b","note","Draft");
+            }
+            void (*rows)(void) = emptied ? a_named_anothers_and_b_emptied : a_named_anothers;
+            if (at == 0) rows();
+            if (at == 1 || at == 2) { as_taken = rows; gives = at; on_give = when_taken; }
+            pump(); assert(!on_give);
+            if (at == 3) { assert(s_turn.replied); rows(); pump(); }
+            now += 4000000; pump();
+            assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+            final("c","note","Noon"); assert_replied("Noon");
+            muse_chat_turn_cancel();
+        }
+    }
+}
+/* A provisional reply shown and our draft waiting, the first's row naming another request before the voice task
+ * looks, then the draft's row emptying it as the voice task takes it: nothing of the reply is left, and the turn waits
+ * for its answer. */
+static void b_emptied(void) { final("b","note",""); }
+static void a_named_anothers_before_and_b_emptied_as_taken_keeps_the_turn_waiting(void) {
+    now = 1000000;
+    begin(); release(); note_ack();
+    delta("message_done","a","","Hello");
+    pump(); assert(s_turn.replied && !strcmp(s_turn.text,"Hello"));
+    final("b","note","Draft"); final("a","other","Hello");
+    as_taken = b_emptied; gives = 1; on_give = when_taken;
+    pump(); assert(!on_give);
+    now += 4000000; pump();
+    assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+    final("c","note","Noon"); assert_replied("Noon");
+}
+
+/* Every interleaving of a take-back of the reply with the voice task's polls. A provisional reply a (text, or widgets
+ * only), maybe our draft b waiting (after a showed, or with it), and the rows that take them back: E1, a's row naming
+ * another request; E2, b's row emptying it; E3, our real answer. Each row comes at one point: before a poll, or as
+ * the poll lets go of the lock, the k-th time; rows at one point come in either order. Polls run with the clock
+ * still, then the turn may settle 4 s on; or each poll runs 4 s on, so any poll may settle. Held: the turn never
+ * settles with nothing of the reply shown and no final of it live as the voice task last looked, and the answer shows
+ * whenever it comes before the turn settled. */
+#define M_POLLS 3
+#define M_GIVES 10
+#define M_POINTS (M_POLLS * (M_GIVES + 1))
+static int m_widget, m_poll, m_give, m_at[3], m_order[3], m_n, m_settle_give, m_e3_give, m_bad;
+static bool m_came[3], m_probe, m_busy, m_all;
+static uint32_t m_gen;
+static void m_e1(void) { final("a","other", m_widget ? "[[hatch_widget:w]]" : "Hello"); }
+static void m_e2(void) { final("b","note",""); }
+static void m_e3(void) { final("c","note","Noon"); }
+static void (*const m_rows[3])(void) = { m_e1, m_e2, m_e3 };
+static void m_come(int point) {
+    m_busy = true;   /* the rows' own lock doesn't count */
+    for (int i = 0; i < m_n; i++) {
+        int e = m_order[i];
+        if (m_came[e] || m_at[e] != point) continue;
+        m_came[e] = true;
+        if (e == 2) m_e3_give = m_give;
+        m_rows[e]();
+    }
+    m_busy = false;
+}
+static void m_on_give(void) {
+    if (m_busy || s_rx[RX_NOTE].gen != m_gen) return;   /* the turn is ending: nothing of it is asked after */
+    m_give++;
+    m_probe = s_turn.text[0] || answered();   /* as the voice task last looked, before any row comes */
+    m_settle_give = m_give;
+    if (m_poll >= 0 && m_give <= M_GIVES) m_come(m_poll * (M_GIVES + 1) + m_give);
+}
+/* One poll; false once the turn ended. A settled turn had something of the reply as the voice task last looked. */
+static bool m_pump(int poll, bool *settled) {
+    m_poll = poll; m_give = 0; m_e3_give = -1; m_gen = s_rx[RX_NOTE].gen;
+    pump();
+    if (s_turn.phase == T_IDLE) {
+        if (s_turn.error[0] || !m_probe) m_bad |= 1;
+        *settled = true;
+        return false;
+    }
+    return true;
+}
+static int m_run(int widget, int draft, int mode, bool e3, const int at[3], const int order[3]) {
+    m_widget = widget; m_bad = 0; m_n = 0;
+    for (int i = 0; i < 3; i++) { m_at[i] = at[i]; m_came[i] = false; }
+    for (int i = 0; i < 3; i++) {
+        int e = order[i];
+        if (e == 0 || (e == 1 && draft) || (e == 2 && e3)) m_order[m_n++] = e;
+    }
+    now = 1000000;
+    begin(); release(); note_ack();
+    delta("message_done","a","", widget ? "[[hatch_widget:w]]" : "Hello");
+    if (draft == 1) { pump(); final("b","note","Draft"); }
+    if (draft == 2) final("b","note","Draft");
+    bool settled = false, e3_late = false;
+    on_give = m_on_give;
+    for (int p = 0; p < M_POLLS && !settled; p++) {
+        m_poll = -1;
+        m_come(p * (M_GIVES + 1));   /* before the poll */
+        if (mode) now += 4000000;
+        if (!m_pump(p, &settled) || settled) {
+            e3_late = m_came[2] && m_e3_give == m_settle_give;   /* came as the turn settled, after its last look */
+        }
+    }
+    int reached = 1, all = 1;
+    for (int i = 0; i < m_n; i++) { reached &= m_came[m_order[i]] || settled; all &= m_came[m_order[i]]; }
+    m_all = all;
+    if (!settled) {
+        now += 4000000;
+        m_pump(-1, &settled);
+    }
+    on_give = NULL;
+    bool noon = strstr(s_turn.text, "Noon") != NULL;
+    if (m_came[2] && !e3_late && !noon) m_bad |= 2;   /* the answer came and wasn't shown */
+    if (!settled && !m_came[2]) {
+        /* All of the reply taken back: the turn waits, and its answer shows. */
+        if (s_turn.phase != T_REPLY || s_turn.replied || s_turn.text[0]) m_bad |= 4;
+        final("c","note","Noon"); pump();
+        if (s_turn.phase != T_REPLY || !s_turn.replied || strcmp(s_turn.text, "Noon")) m_bad |= 8;
+    }
+    muse_chat_turn_cancel();
+    return reached ? (m_bad ? -1 : 1) : 0;
+}
+static void take_back_interleavings(void) {
+    static const int orders[6][3] = { {0,1,2}, {0,2,1}, {1,0,2}, {1,2,0}, {2,0,1}, {2,1,0} };
+    unsigned runs = 0, all = 0, failed = 0, by_bad[16] = {0};
+    for (int widget = 0; widget < 2; widget++)
+    for (int draft = 0; draft < 3; draft++)
+    for (int mode = 0; mode < 2; mode++)
+    for (int e3 = 0; e3 < 2; e3++)
+    for (int p0 = 0; p0 < M_POINTS; p0++)
+    for (int p1 = 0; p1 < (draft ? M_POINTS : 1); p1++)
+    for (int p2 = 0; p2 < (e3 ? M_POINTS : 1); p2++)
+    for (int o = 0; o < 6; o++) {
+        int at[3] = { p0, draft ? p1 : -1, e3 ? p2 : -1 };
+        /* Orders only matter for rows at one point: rows at different points (or not in the run) in one order. */
+        bool needed = true;
+        for (int i = 0; i < 3; i++) {
+            for (int j = i + 1; j < 3; j++) {
+                int x = orders[o][i], y = orders[o][j];
+                if (x > y && (at[x] != at[y] || at[x] < 0)) needed = false;
+            }
+        }
+        if (!needed) continue;
+        int r = m_run(widget, draft, mode, e3, at, orders[o]);
+        if (!r) continue;   /* a point that poll never reached */
+        runs++;
+        all += m_all;   /* every row came before the turn ended (else it settled first, on what it had) */
+        if (r < 0) { failed++; by_bad[m_bad]++; }
+    }
+    fprintf(stderr, "take-back interleavings: %u run (%u with every row before the turn ended), %u failed", runs, all, failed);
+    for (int i = 1; i < 16; i++) if (by_bad[i]) fprintf(stderr, " [bad %d: %u]", i, by_bad[i]);
+    fprintf(stderr, "\n");
+    assert(runs > 1000 && !failed);
+}
 /* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
 static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
     now = 1000000;
@@ -1454,6 +1675,12 @@ int main(int argc,char **argv) {
     case 66: a_late_piece_of_a_widget_only_final_leaves_the_next_reply(); break;
     case 67: a_stale_emptied_done_after_a_widget_only_row_leaves_it(); break;
     case 70: a_self_parented_row_after_a_widget_only_done_shows(); break;
+    case 71: a_parentless_row_after_our_row_is_judged_where_its_done_came(); break;
+    case 72: a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(); break;
+    case 73: a_final_emptied_after_a_take_back_keeps_the_turn_waiting(); break;
+    case 74: a_final_named_anothers_as_the_voice_task_takes_it_keeps_the_turn_waiting(); break;
+    case 75: a_named_anothers_before_and_b_emptied_as_taken_keeps_the_turn_waiting(); break;
+    case 76: take_back_interleavings(); break;
     default: return 2;
     }
     muse_chat_turn_cancel();
@@ -1697,3 +1924,24 @@ int main(int argc,char **argv) {
 
     def test_a_self_parented_row_after_a_widget_only_done_shows(self):
         self.run_case(70)
+
+    def test_a_parentless_row_after_our_row_is_judged_where_its_done_came(self):
+        self.run_case(71)
+
+    def test_a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(self):
+        self.run_case(72)
+
+    def test_a_final_emptied_after_a_take_back_keeps_the_turn_waiting(self):
+        self.run_case(73)
+
+    def test_a_final_named_anothers_as_the_voice_task_takes_it_keeps_the_turn_waiting(self):
+        self.run_case(74)
+        self.run_case(74, watcher=True)
+
+    def test_a_draft_emptied_as_taken_after_a_take_back_keeps_the_turn_waiting(self):
+        self.run_case(75)
+        self.run_case(75, watcher=True)
+
+    def test_no_interleaving_of_take_backs_settles_a_turn_with_nothing_of_its_reply(self):
+        self.run_case(76)
+        self.run_case(76, watcher=True)
