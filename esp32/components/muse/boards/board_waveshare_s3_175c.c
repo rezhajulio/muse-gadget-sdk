@@ -107,8 +107,6 @@ static esp_err_t init(void)
     esp_err_t err = muse_pmu_init(bsp_i2c_get_handle(), true);
 #else
     ESP_RETURN_ON_ERROR(muse_gpio_button_init_high(&s_pwr, PWR_GPIO), TAG, "pwr button");
-    /* PWR turned the board on and may still be held; don't count that as a press. */
-    s_pwr.pressed = gpio_get_level(PWR_GPIO) == 1;
     /* GPIO3 gives the key, so the PMU needn't latch it. Its IRQ line isn't
      * wired to the ESP32. */
     esp_err_t err = muse_pmu_init(bsp_i2c_get_handle(), false);

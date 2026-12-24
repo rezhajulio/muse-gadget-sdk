@@ -654,6 +654,22 @@ class MgBleTest(unittest.TestCase):
                              "held turn, hold full (C6, 32 KB): stopped at frame 546",
                              "held turn, bench switch: proven, live at the client's ready",
                              "held turn, unproven central asks: request_status says the pre-capture type",
+                             "held turn, an earlier capture's output past its bound in front of it: discarded and "
+                             "counted (6 frames); the turn kept whole: a clip of its 20 frames, or live alone at the match",
+                             "held turn, the earlier capture released 1 ms before its bound, the stack full past "
+                             "it: never discarded; it drains whole (frames 104-109, button_up, stop_mic), then the "
+                             "turn live at push-to-talk on (20 frames)",
+                             "held turn, a retry challenge's answer held across the earlier capture's bound, the "
+                             "turn taken at its deadline: the earlier capture discarded at its bound, counted once; "
+                             "the take keeps its bound (a pump past it, none, the bound still ahead); nothing of it "
+                             "after the proof",
+                             "held turn, the earlier capture discarded at its bound: its bound spent, the turn bound "
+                             "only by its own end: recording on as the clip queue stops fitting, or with none past a "
+                             "retry challenge's bound, then live whole; ended, the queue turned off: live at "
+                             "push-to-talk on, or discarded and counted once at its own bound",
+                             "held turn, a challenge before its capture began, no clip queue: no bound for it while "
+                             "it records (3.5 s, whole); its own from its end: kept 1 ms before it, discarded and "
+                             "counted once at it, or live whole once the client is ready",
                              "PASS held live turn"):
                     self.assertIn(line, out)
 

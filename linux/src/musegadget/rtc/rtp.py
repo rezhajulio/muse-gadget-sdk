@@ -40,13 +40,20 @@ def parse_rtp(data: bytes) -> RtpPacket:
     if len(data) < 12 or data[0] >> 6 != 2:
         raise ValueError("not RTP")
     offset = 12 + 4 * (data[0] & 0x0F)
-    if data[0] & 0x10:
-        offset += 4 + 4 * struct.unpack_from("!H", data, offset + 2)[0]
     end = len(data)
-    if data[0] & 0x20:
-        end -= data[-1]
     if offset > end:
         raise ValueError("bad RTP lengths")
+    if data[0] & 0x10:
+        if offset + 4 > end:
+            raise ValueError("bad RTP extension length")
+        offset += 4 + 4 * struct.unpack_from("!H", data, offset + 2)[0]
+        if offset > end:
+            raise ValueError("bad RTP extension length")
+    if data[0] & 0x20:
+        padding = data[-1]
+        if not 0 < padding <= end - offset:
+            raise ValueError("bad RTP padding length")
+        end -= padding
     seq, timestamp, ssrc = struct.unpack_from("!HII", data, 2)
     return RtpPacket(data[1] & 0x7F, bool(data[1] & 0x80), seq, timestamp, ssrc, data[offset:end])
 

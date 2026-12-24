@@ -133,12 +133,16 @@ typedef struct {
      * (mg_boost_t). 0: none. */
     int speaker_boost_db10;
     /* A small speaker that needs speech made loud for it: the speech
-     * loudness chain (muse_spk_dsp.h: 700 Hz high-pass, compressor, -1 dBFS
-     * limiter) on everything it plays, the musegadgets player's replies
-     * (stream_audio, push-to-talk and Live call) and the device's own sounds
-     * (muse_audio_write). The ESP-Mosaico (its volume curve tops at DAC -5
-     * dB, the amp's clip). false: audio reaches the codec as it comes. */
+     * loudness chain (muse_spk_dsp.h: high-pass, compressor, -1 dBFS limiter)
+     * on everything it plays, the musegadgets player's replies (stream_audio,
+     * push-to-talk and Live call) and the device's own sounds
+     * (muse_audio_write), e.g. ESP-Mosaico and OpenGND S1. false: audio
+     * reaches the codec as it comes. */
     bool speaker_speech_chain;
+    /* Optional in-memory high-pass default for speaker_speech_chain (Hz;
+     * 0 uses muse_spk_dsp_defaults()'s 700 Hz). Applied before NVS loads and
+     * never persisted at boot, so a saved >spk.dsp record still wins. */
+    float speaker_dsp_hpf_hz;
     int avatar_px;          /* optional avatar canvas size; 0 uses the UI default */
 
     /* Power rails, buses, expanders. Runs first. */
@@ -346,6 +350,43 @@ typedef struct {
      * hands-free calls keep the mic open while Muse talks (full duplex), so the caller can talk over a reply and
      * Muse's voice detection barges in. NULL or false: half duplex, the mic shut while Muse is audible. */
     bool (*echo_cancelled)(void);
+    /* External power keeps the screen on, charging or charged, in place of
+     * Sleep when charged (hidden then): a dark screen lights, and Sleep now
+     * is hidden while it holds. By read_power's USB on the latest reading;
+     * a failed read is unknown power and holds nothing, and a bench nap's
+     * as-if battery never holds. The screen timeout counts on battery, from
+     * the reading that first shows the unplug. */
+    bool screen_on_external_power;
+    /* Low-battery shutdown by the fuel gauge: on battery, a percentage
+     * strictly below this for MUSE_BATTERY_SHUTDOWN_READINGS good readings
+     * in a row (a failed read or one at or past it starts the count again).
+     * Once confirmed, only USB, no usable reading or a percentage
+     * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT past it calls it off
+     * (muse_battery_recheck). From 1 to 100 minus
+     * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT, so that call-off is a percentage
+     * the gauge can read; 0 (or any other value): none. */
+    int battery_shutdown_below_pct;
+    /* The power-off a confirmed low battery asks for (muse_battery.h), in
+     * place of power_off. It leaves the display, audio and Muse as they are
+     * until the cut and checks the power once more where it cuts (the same
+     * call-off: a gauge cut goes on below battery_shutdown_below_pct +
+     * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT); returns (only) when it didn't
+     * cut: ESP_ERR_INVALID_STATE when that check found the battery no
+     * longer low (USB, the gauge off or past the cutoff's hysteresis), which
+     * calls the shutdown off as a recheck does; any other error (a read
+     * failed, anything else not ready in time) shows "Couldn't power off".
+     * NULL: power_off, as before. A board
+     * that sets it and reports latched key edges (an AXP2101's PWR, through
+     * muse_pmu_poll_key) sets keys_stale too. */
+    esp_err_t (*power_off_low_battery)(void);
+    /* Called (input task, under the lock poll_buttons runs under) once a
+     * low-battery power-off that didn't happen has held the input task up:
+     * every key edge the board latched until now is of unknown age. The board reports none of them as a press: it
+     * drops them with a checked read and clear of its latch at the next
+     * poll, reports no press until one succeeds, and still reports a release
+     * a read saw among them (once). NULL: the board's keys latch nothing that
+     * could outlast a poll. */
+    void (*keys_stale)(void);
 } muse_board_t;
 
 /* The running board, set by muse_app_run(). */
@@ -359,11 +400,16 @@ const muse_board_t *muse_board_get(void);
 
 /* Debounced GPIO button, for poll_buttons() implementations. up_seq: the pairing prompt's showing
  * (muse_link_prompt_seq) read before its last sample that read the button up with it debounced up (a press begins at
- * its debounced edge; a sample down not yet debounced is no up evidence). */
+ * its debounced edge; a sample down not yet debounced is no up evidence).
+ * A key held at power-on (BOOT kept down through a reset, a line the flasher left low) starts as pressed, read from
+ * the pin by its init alone, and its release is swallowed: no press ever went out, so no orphan release reaches a
+ * gesture either. Turning the gadget on with a key held starts nothing; release it and press again. Only the init and
+ * muse_gpio_button_poll() set pressed. */
 typedef struct {
     gpio_num_t gpio;
     bool active_high;
     bool pressed;
+    bool held_at_init;   /* was pressed at init: its release is no event */
     uint8_t stable;
     uint32_t up_seq;
 } muse_gpio_button_t;
@@ -380,6 +426,9 @@ bool muse_gpio_safe_key(gpio_num_t gpio, bool pull);
 void muse_board_pin_hold(gpio_num_t pin, int level);
 /* Active high and driven both ways by the board, so no internal pull. */
 esp_err_t muse_gpio_button_init_high(muse_gpio_button_t *b, gpio_num_t gpio);
+/* An active-low interrupt output (open drain, the internal pull-up), only ever waited on (muse_gpio_buttons_wait), never
+ * polled: idle, whatever it reads at init (a chip's interrupt not yet cleared), since no poll would follow it back up. */
+esp_err_t muse_gpio_irq_line_init(muse_gpio_button_t *b, gpio_num_t gpio);
 /* Returns MUSE_BTN_TALK_PRESS / MUSE_BTN_TALK_RELEASE on an edge; shift as needed. From poll_buttons() only: a
  * press tells the input task where the key was last seen up (muse_input_press_seen_up): its last sample read up with
  * its debounced state up, so a sample its debounced state hasn't followed yet is no up evidence either way. */

@@ -107,6 +107,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_text.h"
 #include "muse_wifi.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+#include "muse_voice_call.h"
+#endif
 #include "muse_volume_swipe.h"
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
@@ -130,8 +133,15 @@ static const char *TAG = "muse_ui";
 #define METER_SEG_PX 9
 #define METER_GAP_PX 4
 #define RING_RANGE 1000
+#if CONFIG_MUSE_CJK_FONT_24
+#define CAPTION_W 384           /* 16 columns of the 24 px caption font, and the width replies wrap to */
+#define CAPTION_LINE_SPACE 4    /* 24 px glyphs on 28 px lines, 32 px line pitch */
+#define CAPTION_BOTTOM 193      /* 24 px two-line band's bottom, clear of the bottom key hint */
+#else
 #define CAPTION_W 256           /* 16 columns of unscii_16, the width reply captions wrap to */
 #define CAPTION_LINE_SPACE 2
+#define CAPTION_BOTTOM 179      /* a 466 px circle's; fine for rectangles */
+#endif
 #define LATIN_BAND_MARGIN 26    /* a small screen's accented captions clear its button icons */
 #define LONG_MUSE_TOP 44        /* long layout: Muse's top, under the state and name rows, while a reply shows */
 #define LONG_HINTS_H 135        /* long layout: the bottom strip, for the key hints, speaker and page dots */
@@ -920,6 +930,20 @@ static lv_result_t muse_dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
     return LV_RESULT_OK;
 }
 
+#if CONFIG_MUSE_AVATAR_SYNC
+static const muse_avatar_image_t *display_personal_avatar(void)
+{
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (muse_pixel_avatar_local_source()) return NULL;
+#endif
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    const muse_avatar_image_t *motion = muse_avatar_motion_acquire();
+    if (motion) return motion;
+#endif
+    return muse_avatar_acquire();
+}
+#endif
+
 /* LVGL holds its decoder lock around open and close. */
 static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
 {
@@ -932,11 +956,7 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             s_strip_pixels[i] = muse_pixel_avatar_acquire();
             s_strip_pixel_pose[i] = s_pixel_pose;
 #endif
-#if CONFIG_MUSE_AVATAR_ANIMATIONS
-            s_strip_images[i] = muse_avatar_motion_acquire();
-            if (!s_strip_images[i])
-#endif
-                s_strip_images[i] = muse_avatar_acquire();
+            s_strip_images[i] = display_personal_avatar();
             s_strip_transform[i] = s_avatar_transform;
 #if MUSE_RING_BACKDROP
             s_strip_behind[i] = s_strip_images[i] && ring_behind_avatar(s_strip_images[i]);
@@ -1179,6 +1199,13 @@ static void muse_image_init(void)
     lv_image_decoder_set_close_cb(dec, muse_dec_close);
     dec->name = "muse";
 
+#if CONFIG_MUSE_BOARD_AI_PASSPORT
+    /* No per-cell redraw tables (9 KB) on the AI Passport: without PSRAM a
+     * voice note's upload needs that heap ("CAN'T KEEP UP"), and a full
+     * redraw per frame would take the C3's one core. Muse is drawn once and
+     * stays on its first frame (invalidate_muse). */
+    return;
+#endif
     s_cells = heap_caps_malloc(MUSE_PX_W * MUSE_PX_H * sizeof(uint16_t), MUSE_BIG_CAPS);
     bool direct = muse_pixel_cell_rgb565 && s_canvas_px >= MUSE_PX_W;
     if (!direct) {
@@ -1212,6 +1239,25 @@ static int32_t rect_cells(const lv_area_t *r)
 
 static void invalidate_muse(void)
 {
+#if CONFIG_MUSE_BOARD_AI_PASSPORT
+    /* AI Passport: drawn once, then still (see muse_image_init), once there is
+     * a frame. The default avatar draws it on the first call it gets the RAM
+     * for (avatar/muse_pixel.c); until then its palette, and so every cell, is
+     * 0. A renderer without the cell accessor draws on every call. */
+    static bool drawn;
+    if (drawn) {
+        return;
+    }
+    bool frame = !muse_pixel_cell_rgb565;
+    for (int i = 0; !frame && i < MUSE_PX_W * MUSE_PX_H; i++) {
+        frame = muse_pixel_cell_rgb565(i % MUSE_PX_W, i / MUSE_PX_W) != 0;
+    }
+    if (frame) {
+        drawn = true;
+        lv_obj_invalidate(s_canvas);
+    }
+    return;
+#endif
     int size = (int)s_muse_src.header.w;
     bool direct = muse_pixel_cell_rgb565 && size >= MUSE_PX_W;
     if (!s_cells || size < MUSE_PX_W || (!direct && !s_cell_row)) {
@@ -1388,9 +1434,56 @@ static void build_button_icons(lv_obj_t *face)
     lv_obj_align(s_aux_icon, a->align, a->x, a->y);
 }
 
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+static bool s_interrupt_armed, s_interrupt_sent;
+static lv_point_t s_interrupt_start;
+
+static bool speaking_hands_free(void)
+{
+    return muse_voice_call_view() == MUSE_VOICE_VIEW_SPEAKING && !muse_voice_ptt_call();
+}
+
+static bool interrupt_tap_allowed(void)
+{
+    return !s_dark && !muse_state_asleep() && touch_shareable() &&
+           s_indev && lv_indev_active() == s_indev && touch_real();
+}
+
+/* A finger already down when a reply starts cannot cancel it. A drag
+ * stays disarmed even if it returns to its starting point. */
+static void on_interrupt_touch(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_interrupt_armed = speaking_hands_free() && interrupt_tap_allowed();
+        if (s_interrupt_armed) lv_indev_get_point(s_indev, &s_interrupt_start);
+    } else if ((code == LV_EVENT_PRESSING || code == LV_EVENT_RELEASED) && s_interrupt_armed) {
+        lv_point_t p;
+        lv_indev_get_point(s_indev, &p);
+        if (!speaking_hands_free() || !interrupt_tap_allowed() ||
+            LV_ABS(p.x - s_interrupt_start.x) > 16 || LV_ABS(p.y - s_interrupt_start.y) > 16) {
+            s_interrupt_armed = false;
+        }
+    } else if (code == LV_EVENT_LONG_PRESSED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_SCROLL_BEGIN) {
+        s_interrupt_armed = false;
+    }
+}
+#endif
+
 static void on_canvas_clicked(lv_event_t *e)
 {
     (void)e;
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    bool armed = s_interrupt_armed;
+    s_interrupt_armed = false;
+    if (muse_board->touch && speaking_hands_free()) {
+        if (armed && !s_interrupt_sent && !s_volume_swipe.claimed && interrupt_tap_allowed()) {
+            s_interrupt_sent = true;
+            muse_voice_call_barge_in();   /* the session task cancels and flushes */
+        }
+        return;
+    }
+#endif
     if (!s_volume_swipe.claimed) {
         muse_state_make_happy();
 #if CONFIG_MUSE_AVATAR_SYNC
@@ -1407,6 +1500,9 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
 #if CONFIG_MUSE_CJK_FONT_NOTO
 LV_FONT_DECLARE(muse_font_cjk_noto_16)
 #define CJK_FONT muse_font_cjk_noto_16
+#elif CONFIG_MUSE_CJK_FONT_24
+LV_FONT_DECLARE(muse_font_cjk_24)
+#define CJK_FONT muse_font_cjk_24
 #elif CONFIG_MUSE_CJK_FONT
 LV_FONT_DECLARE(muse_font_cjk_16)
 #define CJK_FONT muse_font_cjk_16
@@ -1438,11 +1534,27 @@ static const lv_font_t *latin_caption_font(void)
 
 /* unscii-16 for captions and replies; with CONFIG_MUSE_CJK_FONT, a copy that
  * falls back to Unifont's 16x16 CJK, the same cell, for what unscii lacks.
+ * With CONFIG_MUSE_CJK_FONT_24, Noto Sans KR at 24 px is the caption font
+ * itself (it has ASCII and punctuation too, at a matching height).
  * With CONFIG_MUSE_EMOJI, the last fallback is the emoji, 16 px images two
  * cells wide. */
 static const lv_font_t *caption_font(void)
 {
-#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_EMOJI
+#if CONFIG_MUSE_CJK_FONT_24
+    static lv_font_t font;
+    if (!font.get_glyph_dsc) {
+        font = muse_font_cjk_24;
+#if CONFIG_MUSE_LATIN_FONT
+        static lv_font_t cjk;   /* accented letters among the 24 px caption font */
+        cjk = muse_font_cjk_24;
+        cjk.fallback = latin_caption_font();
+        font.fallback = &cjk;
+#elif CONFIG_MUSE_EMOJI
+        font.fallback = &muse_font_emoji_16;
+#endif
+    }
+    return &font;
+#elif CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_EMOJI
     static lv_font_t font;
     if (!font.get_glyph_dsc) {
         font = lv_font_unscii_16;
@@ -2087,41 +2199,58 @@ static void add_hides(answer_layout_t *l, int n)
 }
 
 /* Montserrat `base` for a reply page, falling back to what draws the letters
- * it lacks: the screen language's, or the caption's CJK, accented ones or emoji.
- * `copy` holds the font when it needs one of its own. */
-static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t *copy)
+ * it lacks: the screen language's, then the caption's CJK, accented ones or
+ * emoji. `copy` holds the fonts when it needs its own: the base's, and the
+ * language's letters', whose chain ends there. */
+static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t copy[2])
 {
+#if CONFIG_MUSE_CJK_FONT
+    const lv_font_t *rest = caption_font();
+#elif CONFIG_MUSE_LATIN_FONT
+    const lv_font_t *rest = latin_caption_font();
+#elif CONFIG_MUSE_EMOJI
+    const lv_font_t *rest = &muse_font_emoji_16;
+#else
+    const lv_font_t *rest = NULL;
+#endif
     const lv_font_t *font = muse_lang_montserrat(base);
-    if (font != base) {
+    if (!rest) {
+        (void)copy;
         return font;
     }
-#if CONFIG_MUSE_CJK_FONT
-    *copy = *base;
-    copy->fallback = caption_font();
-    return copy;
-#elif CONFIG_MUSE_LATIN_FONT
-    *copy = *base;
-    copy->fallback = latin_caption_font();
-    return copy;
-#elif CONFIG_MUSE_EMOJI
-    *copy = *base;
-    copy->fallback = &muse_font_emoji_16;
-    return copy;
-#else
-    (void)copy;
-    return base;
+    copy[0] = *base;
+    copy[0].fallback = rest;
+    if (font != base) {
+        copy[1] = *font->fallback;   /* the language's letters, at this size */
+        copy[1].fallback = rest;
+        copy[0].fallback = &copy[1];
+    }
+#if CONFIG_MUSE_CJK_FONT_24
+    /* The 24 px caption font needs its 28 px line box (and 6 px below the
+     * baseline) under the smaller Montserrat bases too, with or without the
+     * language's letters between: the label's own font sets every line's box
+     * and baseline, so without them Korean lines would overlap their
+     * neighbours. */
+    if (copy[0].line_height < rest->line_height) {
+        copy[0].line_height = rest->line_height;
+    }
+    if (copy[0].base_line < rest->base_line) {
+        copy[0].base_line = rest->base_line;
+    }
 #endif
+    return &copy[0];
 }
 
 /*
  * The read layout for Text size `size`: the biggest page of reply text that
  * fits inside the ring under Muse and the speaker button. Extra large is
- * unscii-16, doubled on screens 400 px and wider, as replies were before the
- * setting; the others are Montserrat 14, 16, 20 and 28.
+ * unscii-16 (or the 24 px caption font with CONFIG_MUSE_CJK_FONT_24),
+ * doubled on screens 400 px and wider, as replies were before the setting;
+ * the others are Montserrat 14, 16, 20 and 28.
  */
 static void layout_read(int size)
 {
-    static lv_font_t copies[4];
+    static lv_font_t copies[4][2];
     static const lv_font_t *const SIZES[] = {
         [MUSE_TEXT_XSMALL] = &lv_font_montserrat_14,
         [MUSE_TEXT_SMALL] = &lv_font_montserrat_16,
@@ -2132,12 +2261,18 @@ static void layout_read(int size)
     s_read_size = size;
     l->own_font = size < MUSE_TEXT_XLARGE;
     if (l->own_font) {
-        l->font = reply_font(SIZES[size], &copies[size]);
+        l->font = reply_font(SIZES[size], copies[size]);
         l->scale = 1;
     } else {
         l->font = caption_font();
+#if CONFIG_MUSE_CJK_FONT_24
+        /* The 24 px caption font is already large; doubling it would leave
+         * only a line or two on the panel. */
+        l->scale = 1;
+#else
         /* Rim hints fix a narrow reading column; doubled letters wouldn't fit it. */
         l->scale = s_w >= 400 && !muse_board->rim_controls ? 2 : 1;
+#endif
     }
     int ring_in = s_ring_in, top = s_read_top;
     int cw = lv_font_get_glyph_width(l->font, 'M', ' ') * l->scale;
@@ -2146,9 +2281,16 @@ static void layout_read(int size)
     /* The widest page isn't the biggest: a round screen narrows towards the bottom. */
     /* Keep read replies in a central column clear of dedicated rim hints:
      * 13 of unscii-16's cells wide, at every size. */
+#if CONFIG_MUSE_CJK_FONT_24
+    int max_cols = muse_board->rim_controls ? 13 * 16 / cw : (s_w - 32) / cw;
+#else
     int max_cols = muse_board->rim_controls ? 13 * 16 / cw : 24;
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     max_cols = s_w / cw;   /* columns of its widest letter: the page fills the screen's width */
+#endif
+#if CONFIG_MUSE_CJK_FONT_24
+    int hangul_w = lv_font_get_glyph_width(caption_font(), 0xAC00, 0) * l->scale;
 #endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
         int n = (read_bottom(c * cw, top, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
@@ -2156,6 +2298,14 @@ static void layout_read(int size)
         while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
             n--;
         }
+#if CONFIG_MUSE_CJK_FONT_24
+        /* Hangul is three bytes a character; keep a whole page inside the
+         * caption buffer (and its newlines) so no line is cut off. */
+        int hangul_per_line = hangul_w > 0 ? c * cw / hangul_w : 0;
+        while (n > 1 && (3 * hangul_per_line + 1) * n > MUSE_CAPTION_MAX) {
+            n--;
+        }
+#endif
         if (c * n > l->cols * l->lines) {
             set_reply_box(l, c, n, top, cw, pitch);
         }
@@ -2196,7 +2346,11 @@ static void build_answer(lv_obj_t *face, int ring_in)
     int h = 3 * pitch - CAPTION_LINE_SPACE;
     int art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * cell;
     set_reply_box(l, CAPTION_W / cw, 3, reply_bottom(CAPTION_W, ring_in) - h, cw, pitch);
+#if CONFIG_MUSE_CJK_FONT_24
+    for (int c = CAPTION_W / cw; c > l->cols; c--) {   /* CAPTION_W already spans 16 Hangul cells */
+#else
     for (int c = 24; c > l->cols; c--) {   /* wider if it still clears Muse */
+#endif
         int top = reply_bottom(c * cw, ring_in) - h;
         if (top >= art_bottom + 6 && fits_across(c * cw, top, ring_in)) {
             set_reply_box(l, c, 3, top, cw, pitch);
@@ -2678,8 +2832,8 @@ static void build_screen(void)
      * whose blank bottom rows can tuck in behind the meter.
      */
     int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
-    int cap_h = 2 * lv_font_get_line_height(&lv_font_unscii_16) + CAPTION_LINE_SPACE;
-    int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
+    int cap_h = 2 * lv_font_get_line_height(caption_font()) + CAPTION_LINE_SPACE;
+    int cap_bottom = CAPTION_BOTTOM;
     if (muse_board->round) {
         cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
     }
@@ -2711,6 +2865,9 @@ static void build_screen(void)
     s_muse_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    if (muse_board->touch) lv_obj_add_event_cb(s_canvas, on_interrupt_touch, LV_EVENT_ALL, NULL);
+#endif
     if (muse_board->touch && muse_board->audio_init && !s_home) {   /* not on the v1.0 home: see build_screen's face */
         lv_obj_add_event_cb(s_canvas, on_volume_swipe, LV_EVENT_ALL, NULL);
     }
@@ -2758,7 +2915,14 @@ static void build_screen(void)
     /* Under the state, which a small screen draws in unscii-8 or, with accented
      * letters, the caption font's 16 px (update_status). */
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
-    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : 60 + s_dy);
+    int name_y = muse_board->rim_controls ? 88 : s_small ? 24 + state_h : 60 + s_dy;
+#if CONFIG_MUSE_CJK_FONT_24
+    if (!muse_board->rim_controls && !s_small) {
+        /* The state label may be in the 24 px CJK font (28 px line box): start the name below it. */
+        name_y = 40 + s_dy + lv_font_get_line_height(&muse_font_cjk_24);
+    }
+#endif
+    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, name_y);
     if (muse_board->rim_controls) {
         /* Safe chord below the round panel's top, not the full 466 px width, and clear of the rim icons on the rows
          * each line's text takes (the state's Montserrat 20 runs below its box). */
@@ -4322,6 +4486,11 @@ static void update_status(muse_mode_t mode, float now)
 {
     uint32_t accent = muse_pixel_accent(mode);
     const char *name = mode == MUSE_MODE_IDLE ? s_idle_name : MODE_NAMES[mode];
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    if (muse_board->touch && speaking_hands_free() && s_canvas && !lv_obj_has_flag(s_canvas, LV_OBJ_FLAG_HIDDEN)) {
+        name = s_interrupt_sent ? "Interrupting..." : "Tap to interrupt";
+    }
+#endif
     if (mode == MUSE_MODE_THINKING && muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING) {
         name = "Working";   /* sentence case, as MODE_NAMES */
         uint32_t working = muse_pixel_working_accent();
@@ -4868,6 +5037,10 @@ static void volume_watch(void)
 
 static void frame_tick_body(void)
 {
+#if CONFIG_MUSE_TAP_TO_INTERRUPT
+    /* Even when the face is off screen, retire the previous reply's tap. */
+    if (!speaking_hands_free()) s_interrupt_armed = s_interrupt_sent = false;
+#endif
 #if CONFIG_MUSE_PIXEL_AVATAR
     muse_pixel_avatar_poll(); /* bounded retry; independent of cloud success */
 #endif
@@ -5063,11 +5236,8 @@ static void frame_tick_body(void)
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_tick(&pose);
-    const muse_avatar_image_t *personal = muse_avatar_motion_acquire();
-    if (!personal) personal = muse_avatar_acquire();
-#else
-    const muse_avatar_image_t *personal = muse_avatar_acquire();
 #endif
+    const muse_avatar_image_t *personal = display_personal_avatar();
     if (personal) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
         /* End the procedural speaking state when personal idle resumes, so

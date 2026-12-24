@@ -188,6 +188,23 @@ class PortalTest(unittest.TestCase):
             self.http("/join", 400, b"\x01a", **headers)
         self.http("/", 200)
 
+    def test_refusal_arrives_whole_with_the_body_unread(self):
+        # Refused on its Content-Length, so its body is never read, and too long to arrive with the headers in the
+        # server's one read. The 400 still reaches the phone whole, and the connection ends normally.
+        self.start()
+        body = b"x" * 8192
+        with socket.create_connection(("127.0.0.1", self.http_port), timeout=2) as sock:
+            if hasattr(socket, "TCP_QUICKACK"):
+                # Hold back acknowledgements, as a phone on Wi-Fi does, so the reply is not all sent when it closes.
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 0)
+            sock.sendall(f"POST /join HTTP/1.1\r\nHost: {HOST}\r\nX-Muse-Setup: test\r\n"
+                         f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            reply = b""
+            while chunk := sock.recv(4096):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.1 400 "), reply[:40])
+        self.assertTrue(reply.endswith(b"\r\n\r\nCheck connection and details"), reply[-40:])
+
     def test_valid(self):
         for name, password in [("Coffee", ""), (" Café & <test> ", "p+ass & #123 "), ("x"*32, "a"*64)]:
             with self.subTest(name=name):

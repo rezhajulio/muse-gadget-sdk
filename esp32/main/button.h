@@ -36,6 +36,11 @@ void button_set_confirm(button_claim_cb confirm);
 // button's last up poll before that press began.
 uint32_t button_press_up_seq(void);
 
+// From the short-press callback: the press was already down at the button
+// task's first read (held from the boot, such as the press that woke a
+// deep-sleeping board), not one that began after.
+bool button_press_held_at_start(void);
+
 // A prompt armed (Link's setup prompt, or the update's once its light shows):
 // the button is read at once, not at its next poll, so one up as it armed
 // counts as seen up after it and its first press confirms. Any task. False if

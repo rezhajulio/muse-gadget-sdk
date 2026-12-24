@@ -218,11 +218,13 @@ TOKEN_ONLY = r"""
 #include "link_pairing.h"
 #include "mg_token_proof.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
+#define CONFIG_PIXEL_PAIR_ID_KEY "pixel_pair_id"
 #define CONFIG_MUSE_ENABLED @MUSE@   /* a first setup forgets what was set by hand, on every image (owner_change_forget()) */
 #define TAG "app"
 static atomic_uint s_setup_gen;   /* a commit bumps it: a reset asked for under an older pairing never erases this one */
 static void log_sink(const char *fmt, ...) { (void)fmt; }
 static int errors_logged;   /* the firmware's error lines */
+static void esp_fill_random(void *out, size_t n) { static unsigned char next; unsigned char *p=out; while(n--) *p++=++next; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGE(tag, ...) (errors_logged++, log_sink(__VA_ARGS__))
@@ -583,7 +585,7 @@ int main(void) {
     mode = LINK_WIFI_NONE;
     reset();
     run();
-    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && count() == 8);   /* the binding too */
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && count() == 9);   /* binding and pair id */
     assert(!strcmp(get("node_id"), "@NODE@"));   /* with K, in the same commit */
     assert(!get("username") && !get("api_url_v2") && !get("noise_host") && !strcmp(get("mg_proof_k"), "@K@"));
     assert(!strcmp(get("pair_sdk_hint"), "mgst_hint"));   /* which SDK token setup handed over */
@@ -879,6 +881,9 @@ int main(void) {
      * new setup's id with its K, then takes it (refresh, the session's
      * registration). */
     set_up_first(LINK_WIFI_NONE);
+    char first_pair_id[128];
+    assert(get("pixel_pair_id") && strlen(get("pixel_pair_id")) == 64);
+    snprintf(first_pair_id, sizeof(first_pair_id), "%s", get("pixel_pair_id"));
     config_set_str("node_id", "homelink-legacy");
     fail_key = "setup_complete";
     assert(provision_gate(10));
@@ -890,6 +895,7 @@ int main(void) {
     run2();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed"));
     assert(!strcmp(get("node_id"), "@NODE@") && !strcmp(get("mg_proof_k"), k2_hex));
+    assert(get("pixel_pair_id") && strlen(get("pixel_pair_id")) == 64 && strcmp(first_pair_id, get("pixel_pair_id")));
     assert(refreshes == 1 && noise_node_sets == 1);
     printf("PASS token-only commit\n");
     return 0;
@@ -1167,7 +1173,8 @@ static void ble_server_send_chunked(const char *s) { (void)s; }
 static uint32_t link_pairing_session_generation(void) { return 0; }   /* no session: test_a_takeover_hello_... */
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return false; }
 static bool link_pairing_reset_session(uint32_t g) { (void)g; return false; }
-static void ble_server_delayed_disconnect(uint32_t ms) { (void)ms; }
+static uint32_t ble_server_link(void) { return 1; }
+static void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) { (void)link; (void)ms; }
 static bool s_plaintext_status_blocked;
 static bool resetup_open = true;   /* app_resetup_open(): setup mode on a talk-key-only board, never SAFE */
 static bool app_resetup_open(void) { return resetup_open; }
@@ -1507,7 +1514,8 @@ static uint32_t s_conn_seq = 1;
 static int64_t now_us;
 static int64_t esp_timer_get_time(void) { return now_us; }
 static void send_hello_answer_plaintext(const char *s) { snprintf(status, sizeof(status), "%s", s); }
-static void ble_server_delayed_disconnect(uint32_t ms) { (void)ms; disconnects++; }
+static uint32_t ble_server_link(void) { return 1; }
+static void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) { (void)link; (void)ms; disconnects++; }
 static void ble_server_resetup_prompt_shown(void) { resetup_gap_shown(&s_prompt_gap, s_conn_seq); }
 static void ble_server_resetup_prompt_ended(bool dismissed) { resetup_gap_ended(&s_prompt_gap, dismissed, now_us); }
 static bool ble_server_has_connection(void) { return connected; }

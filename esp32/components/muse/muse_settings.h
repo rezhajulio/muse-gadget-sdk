@@ -203,6 +203,21 @@ int muse_settings_rotation(void);
 esp_err_t muse_settings_set_rotation(int quarter_turns);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
+/* Settings > Chat: the Muse side chat voice notes and typed turns go to, and
+ * whose replies the session follows (the session_id of POST /chat/stream and
+ * /chat/subscribe, as the Linux client sends it). "" is the main chat. An id
+ * Muse hasn't seen starts a new side chat. */
+#define MUSE_CHAT_SESSION_MAX 36
+void muse_settings_chat_session(char *out, size_t n);
+/* The last side chat chosen, kept when the main chat is, so Settings can switch back ("" before any). */
+void muse_settings_side_chat(char *out, size_t n);
+/* "" for the main chat; an id is also kept as the side chat. False: not letters, digits and dashes, or too long.
+ * Stores it before it returns: not on a task whose stack is in PSRAM (the session's). */
+bool muse_settings_set_chat_session(const char *id);
+/* The session's: Muse refused the side chat `was` (deleted in the Muse app), and turns go to the side chat `id`
+ * instead, if `was` is still the one chosen (false: another chat was chosen meanwhile, which stays). It takes effect
+ * at once; a task of its own stores it, so the caller's stack never writes flash. */
+bool muse_settings_replace_chat_session(const char *was, const char *id);
 /* The vibration motor's buzz at the talk threshold; a client's
  * haptics_enabled setting sets it too. Boards without a motor ignore it. */
 bool muse_settings_haptics(void);
@@ -213,10 +228,10 @@ void muse_settings_set_haptics(bool on);
  * then does Settings show the Developer row. */
 bool muse_settings_developer(void);
 void muse_settings_set_developer(bool on);
-/* An owner change (an unpair, a reset, a new owner's setup): the live Muse server, VM and device token set by hand and
- * Developer mode back to their defaults at once, so Muse's session with the last owner's VM ends now; the rest goes at
- * the restart that follows. Their records went with every other (main/owner_data.c). Works before muse_settings_init
- * too (SAFE mode never starts Muse). */
+/* An owner change (an unpair, a reset, a new owner's setup): the live Muse server, VM, device token set by hand,
+ * Settings > Chat's side chats and Developer mode back to their defaults at once, so Muse's session with the last
+ * owner's VM ends now; the rest goes at the restart that follows. Their records went with every other
+ * (main/owner_data.c). Works before muse_settings_init too (SAFE mode never starts Muse). */
 void muse_settings_forget_owner(void);
 /* muse_app.c: what Muse holds in RAM of the account it talked to (the voice notes saved to send later, the latest
  * reply) goes, before another account is used: at MUSE_SETTING_ACCOUNT and at an owner change (main/app.c). Works

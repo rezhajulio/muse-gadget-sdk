@@ -63,6 +63,8 @@ FUNCTIONS = (
     "static void setup_fail_for_session(",
     "static bool finish_staged_commit(",
     "static void setup_committed(",
+    "static void setup_zeroize(",
+    "static bool store_pixel_pair_id(void) {",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
@@ -161,6 +163,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} confirm_to_t;$", app, re.MULTILINE
         ).group(0)
+        defines += "\nstatic bool store_pixel_pair_id(void);\n"
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))
         app_run = _function_body(app, "void app_run(")

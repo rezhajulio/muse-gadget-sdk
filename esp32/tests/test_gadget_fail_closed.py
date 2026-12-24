@@ -261,8 +261,13 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         # A re-setup's commit, its replay, a gadget first setup's; a Wi-Fi first setup's goes through its staged commit
         # (finish_staged_commit(), which a boot that finds the commit cut short runs too).
         self.assertEqual(APP.count("owner_change_forget(\""), 3)
-        self.assertIn("if (!owner_change_forget(why, true, false)) return false;",
-                      fn(APP, "static bool finish_staged_commit(const char *why) {"))
+        wifi_finish = fn(APP, "static bool finish_staged_commit(const char *why) {")
+        self.assertIn("if (!owner_change_forget(why, true, false)) return false;", wifi_finish)
+        self.assertLess(wifi_finish.index("if (!store_pixel_pair_id()) return false;"),
+                        wifi_finish.index("if (!config_mark_setup_complete()) return false;"))
+        pair_id = fn(APP, "static bool store_pixel_pair_id(void) {")
+        self.assertIn("setup_zeroize(id, sizeof(id));", pair_id)
+        self.assertIn("setup_zeroize(text, sizeof(text));", pair_id)
         # A first setup's runs on every image: neither call is under a Muse-only #if.
         first = commit[:commit.index("if (!config_mark_setup_complete()) return false;")]
         self.assertIn('if (!resetup && !owner_change_forget("Link setup", true, false)) return false;', first)

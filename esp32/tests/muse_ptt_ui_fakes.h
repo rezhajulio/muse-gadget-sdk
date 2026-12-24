@@ -26,6 +26,7 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
 #define ESP_ERR_NVS_REMOVE_FAILED 0x1108
@@ -96,6 +97,7 @@ int xSemaphoreTake(SemaphoreHandle_t, TickType_t);
 int xSemaphoreGive(SemaphoreHandle_t);
 /* The input task's poll lock (muse_input.c): one task here, never held elsewhere. */
 typedef struct { int unused; } StaticSemaphore_t;
+SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *);   /* apps' sounds (muse_voice.c) */
 static inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *b) { return b; }
 static inline int xSemaphoreTakeRecursive(SemaphoreHandle_t s, TickType_t t) { (void)s; (void)t; return 1; }
 static inline int xSemaphoreGiveRecursive(SemaphoreHandle_t s) { (void)s; return 1; }

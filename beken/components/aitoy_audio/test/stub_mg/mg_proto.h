@@ -27,8 +27,6 @@
 typedef struct {
     uint8_t nctl;
     bool gate;
-    bool stale_armed;
-    uint32_t stale_at;
     uint32_t ht_live;
 } mg_capq_t;
 
@@ -49,6 +47,5 @@ bool mg_proto_held_turn(const mg_proto_t *p);
 bool mg_proto_live(const mg_proto_t *p);
 bool mg_proto_turn_drop(mg_proto_t *p, bool nothing_heard);
 size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap);
-bool mg_proto_capture_pending(const mg_proto_t *p);
-bool mg_proto_held_turn_queueable(const mg_proto_t *p);
+bool mg_proto_held_turn_stale_due(const mg_proto_t *p, uint32_t t);
 void mg_proto_capture_level(mg_proto_t *p, const mg_capture_level_t *lv);

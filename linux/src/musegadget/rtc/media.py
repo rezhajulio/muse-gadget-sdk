@@ -113,7 +113,13 @@ class MediaSession:
         self.lost = asyncio.Event()
 
     async def connect(self, timeout: float = 10.0) -> str:
-        infos = await asyncio.get_running_loop().getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            # The JOIN may have supplied usable addresses even when DNS fails.
+            if not (self.answer.ipv4 or self.answer.ipv6):
+                raise
+            infos = []
         addrs = list(dict.fromkeys((info[0], info[4][:2]) for info in infos))
         if self.answer.ipv6:
             addrs.insert(0, (socket.AF_INET6, (self.answer.ipv6, self.port)))

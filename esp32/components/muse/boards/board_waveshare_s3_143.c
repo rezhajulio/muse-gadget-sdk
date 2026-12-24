@@ -97,8 +97,6 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c), TAG, "i2c");
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "boot button");
-    /* BOOT is held at flashing time; don't count a held button as a press. */
-    s_boot.pressed = gpio_get_level(GPIO_NUM_0) == 0;
 
     const adc_oneshot_unit_init_cfg_t adc_cfg = { .unit_id = ADC_UNIT_1 };
     ESP_RETURN_ON_ERROR(adc_oneshot_new_unit(&adc_cfg, &s_adc), TAG, "adc");

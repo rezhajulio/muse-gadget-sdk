@@ -71,6 +71,7 @@ class ChatSession(unittest.TestCase):
 #include "muse_options.h"
 #include "minimp3.h"
 #include "muse_chat_priv.h"
+#define MUSE_CHAT_SESSION_MAX 36   /* muse_settings.h: a turn names its chat */
 #include "muse_state.h"
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 #include "muse_review.h"
@@ -149,6 +150,8 @@ static void turn_fail(const char *text) {
     turn_finish();
 }
 static bool ensure_connected() { return true; }
+/* Settings > Chat: the main chat, so bodies are as before (its side chats: test_muse_side_chat.py). */
+static bool turn_chat() { return true; }
 bool muse_chat_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 static void on_dictation_end(bool) {}

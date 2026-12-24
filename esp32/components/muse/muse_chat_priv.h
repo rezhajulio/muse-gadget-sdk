@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "muse_chat.h"
@@ -42,6 +43,10 @@ void muse_chat_report_vm(const char *vm_id);
 
 /* Asks the session task to (re)connect now. */
 void muse_chat_connect(void);
+/* Settings > Chat: turns go to a fresh side chat (a random UUID, which Muse
+ * makes on its first message). Its id goes to out, if given. The UI's: it
+ * stores the choice before it returns (muse_settings_set_chat_session). */
+bool muse_chat_new_side_chat(char *out, size_t n);
 /* Drops the connection and the cached VM credentials (settings changed). */
 void muse_chat_forget(void);
 
@@ -136,7 +141,9 @@ static inline size_t muse_chat_node_field(char *out, size_t cap, const char *nod
     "\"items\":[{\"type\":\"file\"," \
     "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\""
 #define MUSE_CHAT_NOTE_TAIL "\"}]}"
-#define MUSE_NOTE_HEAD_MAX (1 + 16 + MUSE_CHAT_NODE_MAX + sizeof(MUSE_NOTE_FIELDS))
+/* "session_id":"<id>", naming a side chat (muse_note_head_session). */
+#define MUSE_NOTE_SESSION_MAX (sizeof("\"session_id\":\"\",") - 1 + 36)
+#define MUSE_NOTE_HEAD_MAX (1 + 16 + MUSE_CHAT_NODE_MAX + MUSE_NOTE_SESSION_MAX + sizeof(MUSE_NOTE_FIELDS))
 
 /* The note's head for node into out (cap >= MUSE_NOTE_HEAD_MAX); the
  * length, 0 if it doesn't fit. */
@@ -149,6 +156,29 @@ static inline size_t muse_note_head(char *out, size_t cap, const char *node)
     n += 1;
     memcpy(out + n, MUSE_NOTE_FIELDS, sizeof(MUSE_NOTE_FIELDS));
     return n + sizeof(MUSE_NOTE_FIELDS) - 1;
+}
+
+/* As muse_note_head, for the side chat `session` (letters, digits and dashes,
+ * at most 36; NULL or "": the main chat, the same head). */
+static inline size_t muse_note_head_session(char *out, size_t cap, const char *node, const char *session)
+{
+    size_t n = muse_note_head(out, cap, node);
+    size_t sl = session ? strlen(session) : 0;
+    if (!n || !sl) return n;
+    if (sl > 36) return 0;
+    for (size_t i = 0; i < sl; i++) {
+        char c = session[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-')) return 0;
+    }
+    /* After the node field, before the note's own fields. */
+    char nodef[16 + MUSE_CHAT_NODE_MAX + 1];   /* measured apart: the field writes a NUL after itself */
+    size_t at = 1 + muse_chat_node_field(nodef, sizeof(nodef), node);
+    char field[MUSE_NOTE_SESSION_MAX + 1];
+    int fl = snprintf(field, sizeof(field), "\"session_id\":\"%s\",", session);
+    if (fl <= 0 || n + (size_t)fl + 1 > cap) return 0;
+    memmove(out + at + fl, out + at, n - at + 1);
+    memcpy(out + at, field, (size_t)fl);
+    return n + (size_t)fl;
 }
 #define MUSE_CHAT_WAV_HEADER 44
 

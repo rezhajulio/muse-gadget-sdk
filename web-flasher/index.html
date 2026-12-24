@@ -202,6 +202,16 @@ limitations under the License.
           <input type="checkbox" id="all-ports"> <span data-i18n="install.allPorts">Show all serial ports, not just this board's USB device</span>
         </label>
         <p id="token-warning" class="warning" hidden data-i18n="install.noToken">You haven't entered your SDK token yet. You can install without it, but the gadget can't pair until it has one.</p>
+        <div id="backup-panel" hidden>
+          <label class="checkbox"><input type="checkbox" id="backup-opt">
+            <span data-i18n="backup.label">Back up flash before installing</span>
+          </label>
+          <div id="backup-choice" hidden>
+            <p class="note" data-i18n="backup.note">Choose a private folder outside synced folders. The backup goes into a new file there; no file already in it is replaced. It may contain passwords, pairing keys and recordings. Two full reads can take several minutes. Restore requires separate tools.</p>
+            <button class="button" id="backup-pick" type="button" data-i18n="backup.pick">Choose folder</button>
+            <p id="backup-status" class="status" role="status"></p>
+          </div>
+        </div>
         <div class="install-row">
           <esp-web-install-button id="install">
             <button slot="activate" class="button" id="install-activate" data-i18n="install.button" disabled>Connect &amp; install</button>

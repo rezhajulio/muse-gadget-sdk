@@ -226,6 +226,9 @@ static void runtime_test(void)
     assert(!muse_motion_active() && !muse_motion_quiet());
 }
 
+static i2c_master_bus_handle_t bsp_i2c_get_handle(void) { return (void *)1; }
+#include "s3_18_motion.inc"
+
 static void driver_test(void)
 {
     muse_motion_sample_t a = {123,123,123};
@@ -247,6 +250,20 @@ static void driver_test(void)
     assert(muse_qmi8658_read(&a) == ESP_OK);
     assert(a.x == 1000 && a.y == -1000 && a.z == 1999);
     assert(muse_qmi8658_enable((void *)1, false) == ESP_OK && regs[8] == 0);
+    /* Exercise the S3-18 hooks through the same fake I2C device. */
+    assert(motion_enable(true) == ESP_OK);
+    regs[0x36] = regs[0x38] = regs[0x39] = 0;
+    regs[0x3a] = 0xc0;
+    assert(motion_read(&a) == ESP_OK && a.x == 0 && a.y == 0 && a.z == 1000);
+    regs[0x3a] = 0x40;
+    assert(motion_read(&a) == ESP_OK && a.z == -1000);
+    regs[0x3a] = 0;
+    regs[0x36] = 0x40;
+    regs[0x38] = 0x20;
+    assert(motion_read(&a) == ESP_OK && a.x == 500 && a.y == 1000 && a.z == 0);
+    regs[0x2e] = 0;
+    assert(motion_read(&a) == ESP_ERR_NOT_FINISHED && a.x == 500 && a.y == 1000);
+    assert(motion_enable(false) == ESP_OK && regs[8] == 0);
     bus_error = ESP_ERR_TIMEOUT;
     assert(muse_qmi8658_enable((void *)1, true) == ESP_ERR_TIMEOUT);
     assert(muse_qmi8658_read(&a) == ESP_ERR_TIMEOUT);

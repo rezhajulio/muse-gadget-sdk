@@ -15,6 +15,7 @@
 import asyncio
 import json
 import logging
+import os
 import wave
 
 import pytest
@@ -95,9 +96,48 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     assert logging.getLogger("websockets").level >= logging.WARNING
 
 
-def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatch):
+def test_cli_refuses_a_pairing_the_muse_removed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = {"access_token": "synthetic", "refresh_token": "r", "access_token_saved_at": 1,
+               "node_id": "gadget-000001"}
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.mark_rejected(pairing)
+    fetched = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: fetched.append(a) or ([], 200))
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+    assert cli.main(["voice-call", "--vm-id", "vm", "--in-wav", str(in_wav),
+                     "--out-wav", str(tmp_path / "out.wav")]) == 1
+    assert "The Muse removed this device" in capsys.readouterr().err
+    assert not fetched
+
+
+def test_cli_refuses_an_access_only_pairing_whose_removal_mark_can_t_be_read(tmp_path, monkeypatch, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-000001"})
+    mark = tmp_path / "state" / config.REJECTED_FILE
+    mark.write_text("{}")
+    mark.chmod(0)
+    fetched = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: fetched.append(a) or ([], 200))
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+    assert cli.main(["voice-call", "--vm-id", "vm", "--in-wav", str(in_wav),
+                     "--out-wav", str(tmp_path / "out.wav")]) == 1
+    assert "Couldn't read" in capsys.readouterr().err
+    assert not fetched
+
+
+@pytest.mark.parametrize("gone", ["unpaired", "removed", "removal_unclear"])
+def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatch, gone):
     # Unpaired from another process mid-call: no more audio, and no end-call, reaches the old owner's Muse; the
-    # command ends. The VM is named by its URL's first label (no vm_id), as a session names it.
+    # command ends. The VM is named by its URL's first label (no vm_id), as a session names it. The same once the
+    # Muse removed it (its mark, the pairing's file still there: its cleanup under way or cut short), or once that
+    # mark can't be read.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
     ident = identity.load_or_create()
@@ -120,7 +160,12 @@ def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatc
             await response(vm, media.stream_id, line({"type": "hatch.voice.session",
                            "call_id": start["call_id"], "session_id": "synthetic-session"}))
             assert json.loads((await vm.next_frame()).value.data)["type"] == "input_audio_buffer.append"
-            config.forget_owner()   # `musegadget unpair`
+            if gone == "unpaired":
+                config.forget_owner()   # `musegadget unpair`
+            elif gone == "removed":
+                assert config.mark_rejected(config.load_json(config.PAIRING_FILE))
+            else:
+                (tmp_path / "state" / config.REJECTED_FILE).write_text("{")
             while True:
                 try:
                     frame = await asyncio.wait_for(vm.next_frame(), 1)

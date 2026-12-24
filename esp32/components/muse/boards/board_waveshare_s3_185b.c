@@ -141,8 +141,6 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(ledc_channel_config(&channel), TAG, "backlight channel");
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, BOOT_GPIO), TAG, "boot button");
-    /* BOOT woke the board from power-off and may still be down; don't count it. */
-    s_boot.pressed = gpio_get_level(BOOT_GPIO) == 0;
     return ESP_OK;
 }
 

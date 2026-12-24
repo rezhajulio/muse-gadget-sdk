@@ -281,8 +281,8 @@ void muse_chat_status(muse_chat_status_t *out)
     }
 }
 
-/* The latest-reply harness links the production text helpers. */
-#if !CONFIG_MUSE_LATEST_REPLY
+/* The latest-reply and Korean caption harnesses link the production text helpers. */
+#if !CONFIG_MUSE_LATEST_REPLY && !MUSE_SIM_CHAT_TEXT
 void muse_chat_set_caption_px(int width_px, int (*glyph_px)(uint32_t letter, uint32_t next))
 {
     (void)width_px;

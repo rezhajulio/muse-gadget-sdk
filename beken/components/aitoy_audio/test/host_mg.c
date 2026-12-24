@@ -57,11 +57,9 @@ size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap)
     (void)out, (void)cap;
     turns_retired += p->held_turn;
     p->held_turn = false;
-    p->capq.stale_armed = false;   /* as the core's take does */
     return 0;
 }
-bool mg_proto_capture_pending(const mg_proto_t *p) { (void)p; return true; }
-bool mg_proto_held_turn_queueable(const mg_proto_t *p) { (void)p; return false; }
+bool mg_proto_held_turn_stale_due(const mg_proto_t *p, uint32_t t) { (void)p, (void)t; return false; }
 static int levels_cleared;
 void mg_proto_capture_level(mg_proto_t *p, const mg_capture_level_t *lv)
 {

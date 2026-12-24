@@ -470,9 +470,13 @@ static void delayed_disconnect_link(unsigned link, uint32_t ms) {
     if (start) delayed_disconnect_wait();
 }
 
-void ble_server_delayed_disconnect(uint32_t ms) {
-    // The link up as it's asked, never one that connects during the delay.
-    delayed_disconnect_link(atomic_load(&s_link_id), ms);
+uint32_t ble_server_link(void) {
+    return atomic_load(&s_link_id);
+}
+
+void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) {
+    // The link the caller read, never one that connects during the delay.
+    delayed_disconnect_link(link, ms);
 }
 
 bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms) {
@@ -601,7 +605,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             } else {
                 send_hello_answer_plaintext(err);
             }
-            ble_server_delayed_disconnect(300);
+            ble_server_delayed_disconnect(ble_server_link(), 300);
         } else if (err) {
             ble_server_send_status(err);
         } else if (reply) {
@@ -614,7 +618,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         const char *err = link_pairing_decrypt_command(root, &plain);
         if (err) {
             ble_server_send_status(err);
-            ble_server_delayed_disconnect(300);
+            ble_server_delayed_disconnect(ble_server_link(), 300);
         } else if (plain) {
             dispatch_command_ex((const uint8_t *)plain, strlen(plain), true);
             mbedtls_platform_zeroize(plain, strlen(plain));
@@ -638,7 +642,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         } else {
             ble_server_send_status("error_pairing_decrypt");
             link_pairing_reset();
-            ble_server_delayed_disconnect(300);
+            ble_server_delayed_disconnect(ble_server_link(), 300);
         }
     } else if (decrypted && is_sensitive_setup_action(act)
                && !link_pairing_session_confirmed()) {

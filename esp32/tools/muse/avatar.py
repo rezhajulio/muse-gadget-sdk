@@ -141,6 +141,7 @@ BOARDS = {
     "FoloToy AI Passport": "ai-passport",
     "Waveshare ESP32-P4 3.5": "p4lcd35",
     "Waveshare ESP32-P4 4.3": "p4lcd43",
+    "M5Stack Tab5": "tab5",
     "Deotaland RoRoLee": "rorolee",
     "Waveshare ESP32-S3-Touch-LCD-1.9": "lcd19",
     "VIEWE SmartRing-Plus": "smartring-plus",
@@ -150,7 +151,7 @@ BOARDS = {
 }
 # Keep the existing keys for saved avatar builds and flash history.
 BOARD_ALIASES = {"ostb-echoear-2st": "echoear"}
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "xiao-amoled-205", "xiao-amoled-175", "xiao-amoled-216", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "p4lcd43", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "xiao-amoled-205", "xiao-amoled-175", "xiao-amoled-216", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "p4lcd43", "tab5", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
 # A board.sh case line: alias) profile=...; ...;;
 BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M)
 
@@ -530,13 +531,14 @@ def copy_tree(dest):
 # board.sh: test_profile_env_follows_board_sh runs board.sh's own code to check it.
 PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_CAMERA", "-camera"), ("MUSE_WAKEWORD", "-wakeword"),
                ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_CJK", "-cjk"), ("MUSE_MIRROR", "-mirror"),
-               ("MUSE_BENCH", "-bench"), ("MUSE_POWER_TEST", "-power-test"))
+               ("MUSE_AVATAR_RENDERING", "-avatar-rendering"), ("MUSE_BENCH", "-bench"),
+               ("MUSE_POWER_TEST", "-power-test"))
 
 
 def profile_on(var):
     """Whether board.sh takes the build option `var`: MUSE_BENCH only at 1, the others when set and not empty."""
     value = os.environ.get(var)
-    return value == "1" if var == "MUSE_BENCH" else bool(value)
+    return value == "1" if var in ("MUSE_BENCH", "MUSE_AVATAR_RENDERING") else bool(value)
 
 
 def build_dir(key, root=ROOT):

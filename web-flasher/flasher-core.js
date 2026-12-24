@@ -234,9 +234,13 @@ export function createSessionLog({ now = () => new Date(), maxLines = 50000 } = 
   return log;
 }
 
+// "20261107-104201": the local date and time, for a file name.
+export function fileStamp(date) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+}
+
 // "muse-web-flasher-<board>-20261107-104201.txt"
 export function logFileName(board, date) {
-  const p = (n) => String(n).padStart(2, "0");
-  const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
-  return `muse-web-flasher-${(board || "session").replace(/[^A-Za-z0-9_-]/g, "_")}-${stamp}.txt`;
+  return `muse-web-flasher-${(board || "session").replace(/[^A-Za-z0-9_-]/g, "_")}-${fileStamp(date)}.txt`;
 }

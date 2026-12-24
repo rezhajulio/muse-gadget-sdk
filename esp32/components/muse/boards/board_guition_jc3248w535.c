@@ -150,8 +150,6 @@ static int32_t s_mic_dc[2];            /* each slot's zero level, x256 */
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
-    /* Held at reset to get here from the bootloader; don't count that as a press. */
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
     return ESP_OK;
 }
 

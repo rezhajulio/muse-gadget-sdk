@@ -2,9 +2,10 @@ Noto Sans CJK (https://github.com/notofonts/noto-cjk)
 
 © 2014-2021 Adobe (http://www.adobe.com/).
 
-muse_font_cjk_noto_16.c here is an unaltered subset of Noto Sans SC Medium
-2.004 from it. The license below is noto-cjk's Sans/LICENSE at commit
-f8d157532fbfaeda587e826d4cd5b21a49186f7c, unchanged.
+muse_font_cjk_noto_16.c and muse_font_cjk_24.c here are unaltered subsets of
+Noto Sans SC Medium and Noto Sans KR Medium 2.004 from it. The license below
+is noto-cjk's Sans/LICENSE at commit f8d157532fbfaeda587e826d4cd5b21a49186f7c,
+unchanged.
 
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.

@@ -17,8 +17,10 @@
 // Host checks for daily_wake_core.c (tests/test_daily_wake.py).
 
 #define _POSIX_C_SOURCE 200809L
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "daily_wake_core.h"
@@ -94,6 +96,7 @@ static const dw_policy_t POLICY = {
     .early_max_s = 3 * 3600,
     .button_awake_s = 300,
     .after_draw_s = 60,
+    .refresh_wait_s = 600,
     .after_command_s = 60,
     .schedule_fallback_s = 2400,
     .near_window_s = 60,
@@ -360,6 +363,215 @@ static void test_awake_timer_past_midnight(void) {
     CHECK(a.deadline_ms == at + (int64_t)(local(2026, 12, 2, 23, 59, 0) - (t2355 + 7 * 60)) * 1000);
 }
 
+static void test_awake_refresh(void) {
+    dw_awake_t a;
+    time_t noon = local(2026, 12, 1, 12, 0, 0);
+    // A refresh at noon waits up to ten minutes for its image; the draw (not
+    // in the window) ends it a minute later, once the button's five are up.
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, noon, true, 0);
+    dw_awake_refresh(&a, &POLICY, 20000);
+    dw_awake_refresh_sent(&a, &POLICY, 20000);
+    CHECK(!may_sleep(&a, &POLICY, 619999, noon + 619));
+    CHECK(may_sleep(&a, &POLICY, 620000, noon + 620));
+    dw_awake_drawn(&a, &POLICY, 90000, noon + 90);
+    dw_awake_refresh_drawn(&a, &POLICY, 90000);
+    CHECK(!may_sleep(&a, &POLICY, 319999, noon + 319));
+    CHECK(may_sleep(&a, &POLICY, 320000, noon + 320));
+    // The server's Date, coming while it waits, doesn't cut the wait short;
+    // the request's time counts from when it was sent.
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, noon, true, 0);
+    dw_awake_refresh(&a, &POLICY, 0);
+    dw_awake_refresh_sent(&a, &POLICY, 20000);
+    dw_awake_clock_set(&a, &POLICY, 21000, noon + 21);
+    CHECK(!may_sleep(&a, &POLICY, 619999, noon + 619));
+    dw_awake_drawn(&a, &POLICY, 500000, noon + 500);
+    dw_awake_refresh_drawn(&a, &POLICY, 500000);
+    CHECK(!may_sleep(&a, &POLICY, 559999, noon + 559));
+    CHECK(may_sleep(&a, &POLICY, 560000, noon + 560));
+    // A draw with less than a minute of the wait left still gets its minute.
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, noon, true, 0);
+    dw_awake_refresh(&a, &POLICY, 0);
+    dw_awake_refresh_sent(&a, &POLICY, 0);
+    dw_awake_drawn(&a, &POLICY, 595000, noon + 595);
+    dw_awake_refresh_drawn(&a, &POLICY, 595000);
+    CHECK(!may_sleep(&a, &POLICY, 654999, noon + 654));
+    CHECK(may_sleep(&a, &POLICY, 655000, noon + 655));
+    // The refresh's image begun just before the wait's end and drawn after
+    // it still gets its minute (the panel held the board up meanwhile).
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, noon, true, 0);
+    dw_awake_refresh(&a, &POLICY, 0);
+    dw_awake_refresh_sent(&a, &POLICY, 0);
+    dw_awake_drawn(&a, &POLICY, 640000, noon + 640);
+    dw_awake_refresh_drawn(&a, &POLICY, 640000);
+    CHECK(!may_sleep(&a, &POLICY, 699999, noon + 699));
+    CHECK(may_sleep(&a, &POLICY, 700000, noon + 700));
+    // Not yet sent: an image drawn meanwhile (an earlier one) doesn't end
+    // the hold to send it.
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, noon, true, 0);
+    dw_awake_refresh(&a, &POLICY, 0);
+    dw_awake_drawn(&a, &POLICY, 30000, noon + 30);
+    CHECK(!may_sleep(&a, &POLICY, 599999, noon + 599));
+    CHECK(may_sleep(&a, &POLICY, 600000, noon + 600));
+    // Nor is a timer wake that's early sent back to sleep while it waits.
+    dw_awake_begin(&a, &POLICY, DW_WAKE_SCHEDULE, 0, 0, false, 0);
+    dw_awake_refresh(&a, &POLICY, 1000);
+    CHECK(!dw_awake_quiet(&a, 600999));
+    CHECK(dw_awake_quiet(&a, 601000));
+}
+
+static void test_body(void) {
+    char out[512];
+    char out2[DW_REFRESH_PROMPT_MAX * 2 + DW_NODE_ID_MAX * 6 + 160];
+    size_t n = dw_refresh_body(out, sizeof(out), "Please \"refresh\" \\now\n", "MuseGadget-Disp-D0851C\"",
+                               "node:1.2_x\"}");
+    CHECK(n == strlen(out));
+    CHECK(!strcmp(out, "{\"node_id\":\"node:1.2_x\\\"}\",\"message\":\"Please \\\"refresh\\\" \\\\now (gadget: "
+                       "MuseGadget-Disp-D0851C)\",\"output_modality\":\"text\"}"));
+    // Any language: UTF-8 goes as it is.
+    n = dw_refresh_body(out, sizeof(out), "\xe4\xbb\x8a\xe6\x97\xa5\xe3\x81\xae\xe7\x94\xbb\xe5\x83\x8f", "g", "n");
+    CHECK(n && strstr(out, "\"message\":\"\xe4\xbb\x8a\xe6\x97\xa5\xe3\x81\xae\xe7\x94\xbb\xe5\x83\x8f (gadget: g)\""));
+    // The longest prompt, all quotes, fits the firmware's buffer; one byte
+    // more isn't cut short: no request.
+    char long_prompt[DW_REFRESH_PROMPT_MAX + 2];
+    memset(long_prompt, '"', DW_REFRESH_PROMPT_MAX);
+    long_prompt[DW_REFRESH_PROMPT_MAX] = '\0';
+    char quoted_node[DW_NODE_ID_MAX + 1];
+    memset(quoted_node, '"', DW_NODE_ID_MAX);
+    quoted_node[DW_NODE_ID_MAX] = '\0';
+    CHECK(dw_refresh_body(out2, DW_REFRESH_PROMPT_MAX * 2 + DW_NODE_ID_MAX * 6 + 160, long_prompt,
+                          "MuseGadget-Disp-D0851C", quoted_node) > 0);
+    long_prompt[DW_REFRESH_PROMPT_MAX] = 'x';
+    long_prompt[DW_REFRESH_PROMPT_MAX + 1] = '\0';
+    CHECK(dw_refresh_body(out2, sizeof(out2), long_prompt, "g", "n") == 0);
+    CHECK(dw_refresh_body(out, 20, "x", "y", "z") == 0);
+    n = dw_refresh_body(out, sizeof(out), "x", NULL, "node1");
+    CHECK(n && strstr(out, "(gadget: this one)"));
+    CHECK(dw_refresh_body(out, sizeof(out), "x", "y", NULL) == 0);
+    CHECK(dw_refresh_body(out, sizeof(out), "x", "y", "") == 0);
+    // The node id as stored: a "+" (a product prefix may have one) and a
+    // control byte kept, escaped; one too long sends nothing, never cut.
+    n = dw_refresh_body(out, sizeof(out), "x", "y", "acme+1:\x01");
+    CHECK(n && strstr(out, "\"node_id\":\"acme+1:\\u0001\""));
+    char long_node[DW_NODE_ID_MAX + 2];
+    memset(long_node, 'a', DW_NODE_ID_MAX + 1);
+    long_node[DW_NODE_ID_MAX + 1] = '\0';
+    CHECK(dw_refresh_body(out2, sizeof(out2), "x", "y", long_node) == 0);
+    long_node[DW_NODE_ID_MAX] = '\0';
+    CHECK(dw_refresh_body(out2, sizeof(out2), "x", "y", long_node) > 0);
+}
+
+
+
+
+
+static void test_refresh_answer(void) {
+    CHECK(dw_refresh_answer(200) == DW_REFRESH_TAKEN);
+    CHECK(dw_refresh_answer(303) == DW_REFRESH_TAKEN);   // not followed: may have been done
+    CHECK(dw_refresh_answer(503) == DW_REFRESH_TAKEN);   // a gateway's: Muse may go on
+    CHECK(dw_refresh_answer(-1) == DW_REFRESH_TAKEN);    // a break after it went out
+    CHECK(dw_refresh_answer(400) == DW_REFRESH_GIVE_UP);
+    CHECK(dw_refresh_answer(429) == DW_REFRESH_GIVE_UP);
+    CHECK(dw_refresh_answer(DW_REQ_NO_SESSION) == DW_REFRESH_GIVE_UP);
+    // Refused: the refresh's waits end, the button's time stays.
+    dw_awake_t a;
+    time_t noon = local(2026, 12, 1, 12, 0, 0);
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, noon, true, 0);
+    dw_awake_refresh(&a, &POLICY, 0);
+    dw_awake_refresh_dropped(&a);
+    CHECK(!may_sleep(&a, &POLICY, 299999, noon + 299));
+    CHECK(may_sleep(&a, &POLICY, 300000, noon + 300));
+}
+
+static void test_refresh_requests(void) {
+    dw_refresh_t r;
+    uint32_t p;
+    // One request per press: sent once there's a session, then waited on.
+    dw_refresh_init(&r, &POLICY, false, 0);
+    CHECK(dw_refresh_claim(&r, 0) == 0);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 1000) == DW_TAP_NEW);
+    p = dw_refresh_claim(&r, 1000);
+    CHECK(p == 1 && dw_refresh_claim(&r, 1000) == 0);
+    CHECK(dw_refresh_sent(&r, &POLICY, p, DW_SEND_LATER, 1000, 1) == DW_SENT_NONE);   // no session yet
+    p = dw_refresh_claim(&r, 2000);
+    CHECK(p == 1);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 2100) == DW_TAP_ASKED);   // during the send: joins it
+    CHECK(dw_refresh_sent(&r, &POLICY, p, DW_SEND_QUEUED, 2200, 10) == DW_SENT_FIRST);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 3000) == DW_TAP_ASKED);   // Muse has it: no second
+    CHECK(dw_refresh_on_answer(&r, p, 200) == DW_REFRESH_TAKEN);
+    CHECK(!dw_refresh_drawn(&r, 10));   // began at the send or before: not its
+    CHECK(dw_refresh_drawn(&r, 11));
+    CHECK(!dw_refresh_drawn(&r, 12));   // done already
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 4000) == DW_TAP_NEW);    // done: a new request
+    CHECK(r.press == 2 && dw_refresh_claim(&r, 4000) == 2);
+    // Refused: done, nothing resent; a press asks again.
+    dw_refresh_sent(&r, &POLICY, 2, DW_SEND_QUEUED, 4000, 20);
+    CHECK(dw_refresh_on_answer(&r, 2, 429) == DW_REFRESH_GIVE_UP);
+    CHECK(dw_refresh_claim(&r, 5000) == 0);
+    CHECK(dw_refresh_on_answer(&r, 2, 503) == DW_REFRESH_STALE);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 6000) == DW_TAP_NEW && r.press == 3);
+    // Couldn't be opened or queued, or can never be sent: done.
+    p = dw_refresh_claim(&r, 6000);
+    CHECK(dw_refresh_sent(&r, &POLICY, p, DW_SEND_FAILED, 6000, 30) == DW_SENT_GIVE_UP);
+    CHECK(dw_refresh_claim(&r, 6100) == 0);
+    dw_refresh_tap(&r, &POLICY, false, 7000);
+    p = dw_refresh_claim(&r, 7000);
+    CHECK(dw_refresh_sent(&r, &POLICY, p, DW_SEND_NEVER, 7000, 40) == DW_SENT_GIVE_UP);
+    // Sent, no image in its wait: a tap after it is new.
+    dw_refresh_init(&r, &POLICY, false, 0);
+    dw_refresh_tap(&r, &POLICY, false, 0);
+    p = dw_refresh_claim(&r, 0);
+    dw_refresh_sent(&r, &POLICY, p, DW_SEND_QUEUED, 0, 1);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 599999) == DW_TAP_ASKED);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 600000) == DW_TAP_NEW && r.press == 2);
+    // Never sent in its wait (offline): not sent later; a tap meanwhile
+    // renews that one request's wait.
+    dw_refresh_init(&r, &POLICY, false, 0);
+    dw_refresh_tap(&r, &POLICY, false, 0);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 599000) == DW_TAP_NEW && r.press == 1);
+    CHECK(dw_refresh_claim(&r, 1198999) == 1);
+    dw_refresh_sent(&r, &POLICY, 1, DW_SEND_LATER, 1198999, 1);
+    CHECK(dw_refresh_claim(&r, 1199000) == 0 && r.done);
+    // Woken by the button: that press is the request; its release (held at
+    // the button task's start) is no second one, even once it's done.
+    dw_refresh_init(&r, &POLICY, true, 0);
+    p = dw_refresh_claim(&r, 0);
+    CHECK(p == 1);
+    CHECK(dw_refresh_tap(&r, &POLICY, true, 1050) == DW_TAP_WAKE_PRESS);
+    dw_refresh_sent(&r, &POLICY, p, DW_SEND_QUEUED, 1100, 1);
+    dw_refresh_drawn(&r, 2);
+    CHECK(dw_refresh_tap(&r, &POLICY, true, 1300) == DW_TAP_WAKE_PRESS);
+    CHECK(dw_refresh_tap(&r, &POLICY, false, 1400) == DW_TAP_NEW);
+    // Not woken by the button: a press held from the boot is a request.
+    dw_refresh_init(&r, &POLICY, false, 0);
+    CHECK(dw_refresh_tap(&r, &POLICY, true, 500) == DW_TAP_NEW);
+}
+
+static void test_chat(void) {
+    dw_chat_t c = {0};
+    uint32_t press;
+    int status;
+    // Its first final answer only (a 100 isn't); its end closes it.
+    uint32_t g1 = dw_chat_start(&c, 1);
+    CHECK(c.open && !dw_chat_answer(&c, &press, &status));
+    dw_chat_event(&c, g1, 100, false);
+    CHECK(!dw_chat_answer(&c, &press, &status));
+    dw_chat_event(&c, g1, 200, false);
+    dw_chat_event(&c, g1, -1, true);
+    CHECK(!c.open && dw_chat_answer(&c, &press, &status) && press == 1 && status == 200);
+    CHECK(!dw_chat_answer(&c, &press, &status));
+    // Cancelled (its callback may not come): closed, and a late one ignored.
+    uint32_t g2 = dw_chat_start(&c, 2);
+    dw_chat_closed(&c, g2);
+    CHECK(!c.open);
+    dw_chat_event(&c, g2, 400, true);
+    CHECK(!dw_chat_answer(&c, &press, &status));
+    uint32_t g3 = dw_chat_start(&c, 3);
+    dw_chat_event(&c, g1, 503, true);   // an earlier request's
+    CHECK(c.open && !dw_chat_answer(&c, &press, &status));
+    dw_chat_closed(&c, g1);             // not the current one: nothing
+    CHECK(c.open && c.gen == g3);
+}
+
 static void test_awake_long_window(void) {
     // A 06:00-10:00 window: a scheduled wake at 06:00 waits the full four hours.
     dw_policy_t p = POLICY;
@@ -567,6 +779,11 @@ int main(void) {
     test_awake_image_gone_reopens();
     test_awake_drift();
     test_awake_retained();
+    test_awake_refresh();
+    test_body();
+    test_refresh_answer();
+    test_refresh_requests();
+    test_chat();
     if (s_failures) {
         fprintf(stderr, "%d failure(s)\n", s_failures);
         return 1;

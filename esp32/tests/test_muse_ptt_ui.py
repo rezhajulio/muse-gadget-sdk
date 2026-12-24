@@ -57,8 +57,9 @@ class StopWatchPTT(unittest.TestCase):
         # ble=1 builds: with musegadgets BLE audio, where a press may go to the
         # phone instead.
         # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
+        # (0, 0, 1): BLE audio with neither apps (the capability registry) nor sound.play, as the BLE-only C6's.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2), (0, 0, 1)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -96,6 +97,7 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {int(bool(ble))}\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_LIVE_CALL {int(ble == 2)}\n'
+                f'#define CONFIG_CAPABILITIES_REGISTRY {int(board in (1, 2))}\n'   # 2: apps without Hatch
                 + ('#define CONFIG_MUSE_VIDEO 1\n' if board == 5 else ''))
             ui = (MUSE / 'muse_ui.c').read_text()
 
@@ -218,6 +220,102 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_saved_note_picked_before_an_account_change_never_goes(self):
         self.run_case('voice', 218, board=4, realtime=0)
+
+    def test_an_apps_sound_wakes_a_dark_screen_and_holds_it_until_it_ends(self):
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 330, board=1, realtime=realtime)
+
+    def test_muses_late_reply_goes_before_an_apps_next_sound_buffer(self):
+        self.run_case('voice', 331, board=1, realtime=0)
+
+    def test_an_apps_sound_the_speaker_refuses_is_told_as_not_played(self):
+        self.run_case('voice', 253, board=1, realtime=0)
+
+    def test_an_apps_tone_ends_when_the_app_stops(self):
+        self.run_case('voice', 254, board=1, realtime=0)
+
+    def test_an_apps_sound_never_claims_from_a_reply_opening_at_the_claim(self):
+        self.run_case('voice', 260, board=1, realtime=0, ble=1)
+
+    def test_an_apps_buffer_stops_at_once_for_a_phones_coming_turn(self):
+        self.run_case('voice', 336, board=1, realtime=0, ble=1)
+
+    def test_an_apps_next_buffer_waits_for_a_saved_note_due(self):
+        self.run_case('voice', 335, board=1, realtime=0)
+
+    def test_an_apps_next_tone_waits_for_a_phones_coming_turn(self):
+        self.run_case('voice', 334, board=1, realtime=0, ble=1)
+
+    def test_an_apps_long_tone_stops_at_once_for_a_phones_coming_turn(self):
+        self.run_case('voice', 270, board=1, realtime=0, ble=1)
+
+    def test_an_apps_sound_stops_at_once_for_a_clients_capture(self):
+        self.run_case('voice', 272, board=1, realtime=0, ble=1)
+
+    def test_an_apps_sound_tail_isnt_a_press_pre_roll(self):
+        self.run_case('voice', 273, board=1, realtime=0)
+
+    def test_an_apps_sound_settle_gives_way_to_a_failing_mic(self):
+        self.run_case('voice', 274, board=1, realtime=0)
+
+    def test_an_apps_sound_stops_at_once_for_a_phones_call(self):
+        # The harness has no phone call (CONFIG_MUSE_GADGET_BLE_LIVE_CALL off): the chunk check names the call's
+        # states, as the next-buffer check does.
+        voice = (MUSE / 'muse_voice.c').read_text()
+        start = voice.index('static bool app_sound_cut(void)')
+        body = voice[start:voice.index('\n}\n', start)]
+        self.assertIn('call_pending()', body)
+        self.assertIn('call_on()', body)
+
+    def test_an_apps_sound_stops_for_a_call_asked_for(self):
+        self.run_case('voice', 271, board=1, realtime=1, ble=1)
+
+    def test_an_apps_next_buffer_waits_for_a_phones_coming_turn(self):
+        self.run_case('voice', 262, board=1, realtime=0, ble=1)
+
+    def test_an_apps_queued_sound_waits_while_muse_thinks(self):
+        self.run_case('voice', 261, board=1, realtime=0)
+
+    def test_a_buffer_queued_during_the_last_chunk_of_another_counts_it(self):
+        self.run_case('voice', 258, board=1, realtime=0)
+
+    def test_a_stop_during_a_sounds_last_chunk_tells_it_before_returning(self):
+        self.run_case('voice', 256, board=1, realtime=0)
+
+    def test_an_apps_sound_waits_for_a_clients_reply_and_never_ends_it(self):
+        self.run_case('voice', 252, board=1, realtime=0, ble=1)
+
+    def test_muses_own_sound_goes_before_an_apps(self):
+        self.run_case('voice', 337, board=1, realtime=0)
+
+    def test_a_clients_reply_held_for_an_apps_sound_stops_it_and_plays_at_once(self):
+        self.run_case('voice', 338, board=1, realtime=0, ble=1)
+
+    def test_a_talk_press_during_the_reply_an_apps_sound_stopped_for_cuts_it(self):
+        # A client's reply stops an app's buffer mid-way (338). A talk press while that reply plays, taken outside the
+        # sound's pass, cuts the rest of it (told at the press), so none of it plays after the press's turn.
+        self.run_case('voice', 339, board=1, realtime=0, ble=1)
+
+    def test_an_apps_sound_queued_behind_a_talk_press_is_cut_by_it(self):
+        self.run_case('voice', 340, board=1, realtime=0)
+
+    def test_an_apps_sound_after_a_bench_sound_holds_a_clients_reply_for_it(self):
+        # A bench sound in the same idle pass: a client's reply starting during the app's sound is held for it and
+        # plays at once (338), not refused busy (341).
+        self.run_case('voice', 341, board=1, realtime=0, ble=1)
+
+    def test_an_apps_next_tone_plays_after_a_clients_reply_its_tone_stopped_for(self):
+        self.run_case('voice', 342, board=1, realtime=0, ble=1)
+
+    def test_a_power_off_cuts_an_apps_sound_and_tone(self):
+        self.run_case('voice', 343, board=1, realtime=0)
+
+    def test_an_apps_sound_asked_for_during_a_power_off_is_refused(self):
+        self.run_case('voice', 344, board=1, realtime=0)
+
+    def test_an_apps_sound_plays_after_a_power_off_called_off(self):
+        self.run_case('voice', 345, board=1, realtime=0)
 
     def test_a_sound_play_clip_is_queued_for_its_owner_and_session(self):
         # Played whole; refused while another waits, muted, for an earlier owner or a session that has gone, or
@@ -653,6 +751,21 @@ int main(void)
     def test_toggled_note_blocks_menu_and_sleep(self):
         self.run_case('input', 23, board=3, realtime=0)
 
+    def test_a_toggled_note_ends_when_a_shutdown_begins(self):
+        # Its stop is asked before the shutdown's waits (a stop press made then may be drained unread), and it is no
+        # press: none is posted for it.
+        self.run_case('input', 66, board=3, realtime=0)
+
+    def test_a_power_off_called_off_stops_only_the_toggled_note_it_found(self):
+        # Through the voice task and the input task's shut_down(), USB calling the power-off off after its goodbye:
+        # the note recording ends at the power-off (320; 325 in its first 500 ms, nothing sent); a stop press in the
+        # same input poll (321; 327 in the first 500 ms), in the 120 ms tail (322, 324 with Muse slow to take the
+        # note) or a note at its 15 s cap (323) leave nothing behind: the reply plays whole and no other note opens
+        # the mic; the person's next note records to its own stop (326).
+        for scenario in (320, 321, 322, 323, 324, 325, 326, 327):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=3, realtime=0)
+
     def test_blue_shutdown_hold_and_remote_end_cancel_capture_tail(self):
         for scenario in (24, 25, 26, 27):
             self.run_case('voice', scenario)
@@ -826,6 +939,11 @@ int main(void)
         for scenario in (1, 2, 3):
             self.run_case('input', scenario)
 
+    def test_a_hold_to_power_off_across_the_sleep_timeout_keeps_the_screen_lit_and_powers_off(self):
+        # The aux press is activity: auto-sleep never darkens the screen (and slows the polling) mid-hold.
+        self.run_case('input', 15)
+        self.run_case('input', 15, board=0)
+
     def test_stopwatch_blue_hangs_up_in_call_and_pending_call(self):
         # The StopWatch's dedicated speaker button (blue with calls on), through
         # the production dedicated_buttons() path.
@@ -845,6 +963,24 @@ int main(void)
             self.run_case('input', scenario)
         for scenario in (11, 12):
             self.run_case('input', scenario, board=0)
+
+    def test_low_battery_power_off_goes_on_only_while_still_low(self):
+        self.run_case('input', 60)
+
+    def test_usb_keeps_the_screen_on_where_the_board_asks(self):
+        self.run_case('input', 61)
+
+    def test_a_persons_power_off_ends_a_pending_low_battery_run(self):
+        self.run_case('input', 62)
+
+    def test_a_held_talk_press_ends_before_a_shutdown_waits(self):
+        self.run_case('input', 63)
+
+    def test_a_screen_press_queued_during_a_called_off_shutdown_starts_nothing(self):
+        self.run_case('input', 64)
+
+    def test_a_key_press_an_arming_read_during_a_called_off_shutdown_starts_nothing(self):
+        self.run_case('input', 65)
 
     def test_talk_quick_tap_wake_menu_pairing_and_lock(self):
         # Locked by the passcode, a talk press opens the keypad and is dropped.
@@ -1009,11 +1145,13 @@ int main(void)
         # says (mg_route.c, the real decision): to the phone over BLE, into the
         # queue for it, nowhere, or Muse's realtime voice over Wi-Fi, which then
         # runs exactly as on a build without BLE (a call on the StopWatch,
-        # otherwise a voice note). No route leaves a call mark behind.
+        # otherwise a voice note). No route leaves a call mark behind. The same with BLE audio alone, neither apps
+        # nor sound.play compiled in (board 0).
         for scenario in range(60, 69):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+                self.run_case('voice', scenario, board=0, realtime=0, ble=1)
 
     def test_release_post_roll_to_the_phone(self):
         # A release keeps capturing ~200 ms, then

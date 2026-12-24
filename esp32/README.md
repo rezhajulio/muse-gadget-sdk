@@ -379,6 +379,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | 4.3 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd43.md) |
+| M5Stack Tab5 (experimental) | 5 inch touch UI in landscape, screen push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/m5stack-tab5.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -397,6 +398,12 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 
 See [`devices/`](devices) for each board's hardware, features, and product
 page.
+
+On the Waveshare ESP32-S3-Touch-AMOLED-1.8, you can enable
+`CONFIG_MUSE_MOTION_GESTURES` in `idf.py menuconfig` and rebuild. The sensor
+orientation was checked on V2. Under **Settings > Auto-sleep**, turn on
+lift to wake or face-down quiet as needed. Both start off. Polling the
+accelerometer uses extra power. Lift wakes a sleeping display only.
 
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.
@@ -486,7 +493,7 @@ To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.3, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
+and the board's sensors (apps API 1.5, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
 or LVGL 9.6's own API, [`LVGL.md`](components/muse_apps/sdk/LVGL.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
@@ -569,6 +576,10 @@ offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker
 Lite and reSpeaker XVF3800. The DevKitC-1 and other boards without a mic and
 speaker don't have it, and builds without it don't change. With it on:
 
+- **Classic Muse face on touchscreens** — enable `CONFIG_MUSE_TAP_TO_INTERRUPT`
+  with live calls to tap Muse during a hands-free reply. Playback stops and
+  the call stays open. A volume swipe or a long press won't interrupt.
+  The option starts off and leaves push-to-talk calls unchanged.
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
@@ -651,8 +662,9 @@ overlay can be loaded after the Muse and board overlays.
 Press the talk button once to record, release it and speak, then press again
 to send. Releasing the first press does not send the note. A press that wakes
 the display only wakes it. A note shorter than 500 ms isn't sent ("Record a
-longer note"), and the normal 15-second limit still applies. While a note
-records, the other buttons don't open the menu or sleep the screen. Replies
+longer note"), and the normal 15-second limit still applies. A power-off
+ends the note as it starts, as a press would. While a note records, the
+other buttons don't open the menu or sleep the screen. Replies
 use the existing text-caption path. This option does not add TTS or
 enable live voice calls, and is off by default for every board. It isn't
 available on the SenseCAP Watcher (a short wheel click sleeps) or on
@@ -813,7 +825,7 @@ their upstream licenses:
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see
   [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
-  Sans SC (SIL OFL 1.1; see
+  Sans SC and Noto Sans KR (SIL OFL 1.1; see
   [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
   Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
   Medium and SemiBold (SIL OFL 1.1; see

@@ -154,8 +154,6 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(tca_reset_pulse(EXIO_TOUCH_RST_BIT), TAG, "touch reset");
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "boot button");
-    /* BOOT is held at flashing time; don't count a held button as a press. */
-    s_boot.pressed = gpio_get_level(GPIO_NUM_0) == 0;
 
     const gpio_config_t pa = {
         .pin_bit_mask = 1ULL << PA_EN,

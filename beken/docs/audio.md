@@ -77,12 +77,15 @@ S2 (KEY2, P12) is the talk key.
   is always released with its turn, whatever the link is by then (the release
   sends nothing; replies play again). A held press's button_down and button_up
   go as a pair: when the held turn its button_down went into is dropped before
-  it is released (the cut, a failed proof, an earlier capture's staleness
-  bound coming due, even as the button_down is queued, the link), its release
-  goes nowhere either (a button_down the core queued outside an expired turn
-  went live, and its release goes), and a release goes only on the connection
-  its button_down went on; and its end then leaves whatever earlier capture
-  still waits in front of it alone.
+  it is released (the cut, a failed proof, the turn's own staleness bound
+  coming due, even as the button_down is queued, the link), its release goes
+  nowhere either (a button_down the core queued outside an expired turn went
+  live, and its release goes), and a release goes only on the connection its
+  button_down went on. The turn's own bound is 3 s after its end, never before
+  its capture begins or while it records (a challenge then sets none); an
+  earlier capture's bound takes only that capture, never the held turn or a
+  button_down in it; and the press's end leaves whatever earlier capture still
+  waits in front of it alone.
 - **A capture the app starts** (`start_mic`) runs until the app stops it, or
   30 s; the mic dot check applies to it too, and its audio starts once the dot
   is on the panel (nothing recorded before that is sent). A key press

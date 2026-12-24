@@ -766,7 +766,7 @@ static void capq_reset(mg_proto_t *p)
     q->gate = false;   /* a held turn goes with the link, unsent (mg_proto_turn_drop then finds none) */
     q->proof_full = false;   /* ...and a capture held for the proof: discarded, never sent */
     q->held_turn = q->ht_spill = q->ht_voice = false;   /* ...and a held live turn */
-    q->stale_armed = false;
+    q->stale_armed = q->ht_stale_armed = false;
     capq_release(p, true);
 }
 
@@ -955,6 +955,9 @@ static bool capture_pump(mg_proto_t *p, bool worker)
     if (!p->connected) {
         return false;
     }
+    /* Held output past its staleness bound goes, unsent, before anything releases it, and whatever waits on Control:
+     * a discard sends nothing, so it never waits behind the token proof answer (nor a refused one past its bound). */
+    output_stale(p);
     if (!proof_flush(p)) {
         return true;   /* the token proof answer first; the capture waits behind it */
     }
@@ -976,7 +979,6 @@ static bool capture_pump(mg_proto_t *p, bool worker)
     /* Nothing of a capture goes to a central that hasn't passed this connection's token proof
      * (held whole until it matches, discarded if it fails or the link goes). The worker isn't kept
      * looking for it: the match pumps it. */
-    output_stale(p);   /* held output past its staleness bound goes, unsent, before anything releases it */
     if (q->held_turn && held_turn_ready(p)) {
         held_turn_release(p);   /* proven and ready: the held live turn goes live */
     }
@@ -2130,14 +2132,7 @@ static void capture_cut(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
     if (q->held_turn) {
-        /* what waits in front of the held turn keeps the staleness bound it had (the earliest end's) */
-        bool armed = q->stale_armed;
-        uint32_t at = q->stale_at;
-        (void)mg_proto_held_turn_take(p, NULL, 0);
-        if (armed && mg_proto_capture_pending(p)) {
-            q->stale_armed = true;
-            q->stale_at = at;
-        }
+        (void)mg_proto_held_turn_take(p, NULL, 0);   /* what waits in front of it keeps its own staleness bound */
         return;
     }
     if (q->gate) {
@@ -3812,11 +3807,14 @@ static void output_release(mg_proto_t *p)
     if (output_stale(p)) {
         return;   /* past its staleness bound: discarded, not sent */
     }
+    /* Released before its bound: what waited in front of a held turn (all of it while there's none) isn't held any
+     * more. It drains as the link takes it, however long that takes; no bound cuts it (a re-proof's challenge holds
+     * it again, from there). */
+    q->stale_armed = false;
     if (q->held_turn) {
         capture_pump(p, false);   /* a held live turn goes once its client is ready too (the pump checks) */
         return;
     }
-    q->stale_armed = false;
     p->pre_set = false;   /* proven: its own change_data_type goes now, in order */
     bool had = mg_proto_capture_pending(p);
     q->proof_full = false;
@@ -3887,7 +3885,8 @@ bool mg_proto_live_discard(mg_proto_t *p)
     return true;
 }
 
-/* Arms the staleness bound for what's held now (once: the earliest end counts). */
+/* Arms the first staleness bound (mg_capq_t.stale_at): what's queued in front of a held live turn, all of it while
+ * there's none (once: the earliest counts). */
 static void stale_arm(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
@@ -3897,16 +3896,113 @@ static void stale_arm(mg_proto_t *p)
     }
 }
 
-/* The held turn's staleness bound: held output not released within MG_OUTPUT_STALE_MS of the capture's
- * end is discarded, logged and counted. A held live turn the clip queue can take goes there instead (the
- * queue wins). True: it was discarded now. */
+/* The held live turn is over: its capture began (live_begin_fmt set its format) and has ended. Not before it begins
+ * (mg_proto_held_turn_begin to live_begin_fmt, the press not yet a turn: a token proof challenge then bounds nothing of
+ * it), nor while it records. */
+static bool ht_over(const mg_proto_t *p)
+{
+    return p->capq.held_turn && p->capq.ht_fmt.type && !p->live;
+}
+
+/* Arms the held live turn's own bound (mg_capq_t.ht_stale_at) once it's over: never before, nor while it records. */
+static void ht_stale_arm(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    if (ht_over(p) && !q->ht_stale_armed) {
+        q->ht_stale_armed = true;
+        q->ht_stale_at = now_ms(p) + MG_OUTPUT_STALE_MS;
+    }
+}
+
+/* The held live turn's first audio byte still queued. */
+static uint32_t ht_from(const mg_capq_t *q)
+{
+    return (int32_t)(q->ht_at - q->rseq) > 0 ? q->ht_at : q->rseq;
+}
+
+/* Output queued in front of the held live turn: an earlier capture's audio before ht_at, or its control messages
+ * (none of them held). */
+static bool ht_front_pending(const mg_capq_t *q)
+{
+    if (ht_from(q) != q->rseq) {
+        return true;
+    }
+    for (uint8_t i = 0; i < q->nctl; i++) {
+        if (!q->ctl[i].held) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Past the first bound with a held live turn open: the output queued in front of the turn (an earlier capture's audio
+ * before ht_at and its control messages, none of them held) is discarded unsent and counted, and that bound is spent.
+ * The turn's own stays, whether it still records or not, under its own bound (ht_stale_at), for
+ * mg_proto_held_turn_take or its release. */
+static void output_stale_before_held_turn(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    q->stale_armed = false;
+    if (!ht_front_pending(q)) {
+        return;   /* nothing in front of it */
+    }
+    uint32_t from = ht_from(q);
+    uint8_t k = 0, ends = 0;
+    for (uint8_t i = 0; i < q->nctl; i++) {
+        if (q->ctl[i].held) {
+            ends += q->ctl[i].end;
+            q->ctl[k++] = q->ctl[i];
+        }
+    }
+    uint32_t bytes = from - q->rseq;
+    q->proof_stale++;
+    q->proof_stale_bytes += bytes;
+    p->out_note = MG_OUT_NOTE_STALE;
+    p->out_note_bytes = bytes;
+    if (q->cap) {
+        q->rpos = (q->rpos + bytes) % q->cap;
+    }
+    q->rseq = from;
+    q->nctl = k;
+    if (ends < q->nlevels) {
+        /* The levels kept are the newest ends': the turn's stay, the earlier capture's go. */
+        memmove(&q->levels[0], &q->levels[q->nlevels - ends], ends * sizeof(q->levels[0]));
+        q->nlevels = ends;
+    }
+    q->utt_sent = q->utt_dropped = q->utt_held_max = 0;
+}
+
+/* Past a bound with a held live turn open (mg_capq_t.stale_at, ht_stale_at): what's queued in front of the turn goes
+ * at the first, whether or not the turn still records; the turn itself at its own, once it's over, unless the clip
+ * queue can take it (the queue wins: mg_proto_held_turn_take). Each discard counted once. */
+static void output_stale_held_turn(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    uint32_t t = now_ms(p);
+    if (q->stale_armed && (int32_t)(t - q->stale_at) >= 0) {
+        output_stale_before_held_turn(p);
+    }
+    if (mg_proto_held_turn_stale_due(p, t)) {
+        uint32_t bytes = mg_proto_held_turn_bytes(p);
+        q->proof_stale++;
+        q->proof_stale_bytes += bytes;
+        (void)mg_proto_held_turn_take(p, NULL, 0);   /* over: no capture to stop; what's in front keeps its bound */
+        p->out_note = MG_OUT_NOTE_STALE;
+        p->out_note_bytes = bytes;
+    }
+}
+
+/* The staleness bound: held output not released within MG_OUTPUT_STALE_MS of the capture's end is discarded,
+ * logged and counted. With a held live turn open, its two holds each by their own (output_stale_held_turn).
+ * True: nothing is left. */
 static bool output_stale(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
-    if (!q->stale_armed || (int32_t)(now_ms(p) - q->stale_at) < 0) {
-        return false;
+    if (q->held_turn) {
+        output_stale_held_turn(p);
+        return !q->held_turn && !p->live && !mg_proto_capture_pending(p);
     }
-    if (q->held_turn && mg_proto_held_turn_queueable(p)) {
+    if (!q->stale_armed || (int32_t)(now_ms(p) - q->stale_at) < 0) {
         return false;
     }
     uint32_t bytes = q->wseq - q->rseq;
@@ -3975,8 +4071,15 @@ static void proof_challenge(mg_proto_t *p, const uint8_t *a, size_t n)
         p->ptt_cleared_note = true;
         ptt_went_off(p);
     }
-    if (p->cfg.output_proof && !mg_proto_output_bench(p) && !p->live && mg_proto_capture_pending(p)) {
-        stale_arm(p);   /* a capture that ended before this re-proof, still going out: held from here */
+    if (p->cfg.output_proof && !mg_proto_output_bench(p)) {
+        /* What a capture that ended before this re-proof still has going out is held from here: in front of a held
+         * live turn, whether or not the turn still records (all of it while there's none and nothing records). A
+         * held turn already over keeps its own bound (from its end; from here if it had none); one not over yet (its
+         * capture not begun, or still recording) has none until its end (ht_stale_arm). */
+        if (p->capq.held_turn ? ht_front_pending(&p->capq) : !p->live && mg_proto_capture_pending(p)) {
+            stale_arm(p);
+        }
+        ht_stale_arm(p);
     }
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));   /* ...and an answer still waiting */
     if (session_supported(p) && mg_session_sealed(&p->session)) {
@@ -5591,8 +5694,14 @@ void mg_proto_live_end(mg_proto_t *p, bool notify_stop)
         return;
     }
     p->live = false;
-    if (!mg_proto_output_bench(p) && (!out_ok(p) || p->capq.held_turn)) {
-        stale_arm(p);   /* held at its end: released within MG_OUTPUT_STALE_MS or discarded */
+    if (!mg_proto_output_bench(p)) {
+        /* Held at its end: released within MG_OUTPUT_STALE_MS or discarded. A held live turn by its own bound
+         * (the clip queue wins), never the one of what waits in front of it. */
+        if (p->capq.held_turn) {
+            ht_stale_arm(p);
+        } else if (!out_ok(p)) {
+            stale_arm(p);
+        }
     }
     if (notify_stop && can_capture(p)) {
         /* The end of the utterance: after the audio held before it, retried
@@ -5674,6 +5783,13 @@ bool mg_proto_held_turn_queueable(const mg_proto_t *p)
     return mg_queue_fits(p->cfg.queue, mg_proto_held_turn_bytes(p) + MG_HELD_TURN_QUEUE_ROOM);
 }
 
+bool mg_proto_held_turn_stale_due(const mg_proto_t *p, uint32_t t)
+{
+    const mg_capq_t *q = &p->capq;
+    return q->held_turn && q->ht_stale_armed && (int32_t)(t - q->ht_stale_at) >= 0 &&
+           !mg_proto_held_turn_queueable(p);
+}
+
 void mg_proto_held_turn_voice(mg_proto_t *p, bool on)
 {
     p->capq.ht_voice = on;
@@ -5687,7 +5803,9 @@ static void held_turn_release(mg_proto_t *p)
     q->held_turn = false;
     q->ht_spill = false;
     q->proof_full = false;
-    q->stale_armed = false;
+    /* Released, both bounds spent: it drains as the link takes it, and what was in front of it went at the match or
+     * the bench switch (output_release). */
+    q->stale_armed = q->ht_stale_armed = false;
     for (uint8_t i = 0; i < q->nctl; i++) {
         q->ctl[i].held = false;
     }
@@ -5710,6 +5828,7 @@ static void held_turn_keep(mg_proto_t *p)
     q->nlevels = 0;
     memset(&q->next_level, 0, sizeof(q->next_level));
     q->utt_sent = q->utt_dropped = q->utt_held_max = 0;
+    q->stale_armed = false;   /* what was in front of it went with the link, and its bound with it */
     q->ht_spill = true;
 }
 
@@ -5743,7 +5862,10 @@ size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap)
     q->wfb = q->ht_wfb;
     q->held_turn = q->ht_spill = q->ht_voice = false;
     q->proof_full = false;
-    q->stale_armed = false;
+    q->ht_stale_armed = false;   /* its own bound goes with it; what waits in front of it keeps its own */
+    if (!mg_proto_capture_pending(p)) {
+        q->stale_armed = false;   /* nothing waits in front of it */
+    }
     memset(&q->next_level, 0, sizeof(q->next_level));
     p->live = false;
     p->data_type = p->gate_data_type;

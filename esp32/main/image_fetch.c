@@ -850,6 +850,9 @@ static void fetch_task(void *arg) {
     f->deadline_us = start + FETCH_DEADLINE_MS * 1000LL;
     image_fetch_result_t result = { .code = "download_failed" };
     log_memory("image download start");
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    daily_wake_draw_begin();   // a refresh's image is one begun after its request
+#endif
 
     char msg[64];
 #if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C

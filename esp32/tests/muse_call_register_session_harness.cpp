@@ -251,6 +251,8 @@ static bool ensure_connected()
 
 static void tts_end(stream_t *, bool) {}
 /* The ack's ids (the session's take_ack also judges the replies held before it, which this harness has none of). */
+/* Settings > Chat: the main chat, so an ack moves no subscription. */
+static bool follow_made_side_chat(void) { return true; }
 static void take_ack(cJSON *obj)
 {
     const char *keys[] = { "message_id", "reply_to_message_id" };

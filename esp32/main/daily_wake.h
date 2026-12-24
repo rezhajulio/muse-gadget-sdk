@@ -25,7 +25,17 @@
 // Buttons: every button wakes it, and keeps it awake, for
 // CONFIG_HOMEHUB_DAILY_WAKE_BUTTON_AWAKE_S. The setup button's double tap and
 // 5 s setup reset are unchanged. On the E1002 the setup button is the green
-// one, and the two white buttons only wake it.
+// one, and the two white buttons only wake it. With
+// CONFIG_HOMEHUB_DAILY_WAKE_REFRESH, a tap of the setup button (or the press
+// that woke it) also asks Muse (POST /chat/stream) to redo today's update. The
+// board waits up to 10 min to send it (until it's connected), then up to 10
+// min from the first send for the image, and sleeps a minute after it's
+// drawn (one whose download began after the request went out), or once the
+// button's own time is up if that's later. One request per press, never sent
+// twice (a second could make a second image): a tap while Muse has it joins
+// it; one refused (4xx) or that couldn't be sent ends the wait. Its answer
+// acknowledges the message only: a turn that then fails isn't seen, so the
+// board waits out the 10 min. A tap after that asks again.
 //
 // It never sleeps while setup is incomplete, in SAFE mode, during an update,
 // a device-token refresh, a download or a panel refresh, or with a button
@@ -64,6 +74,18 @@ void daily_wake_command(void);
 // An image is on the panel: the backend's refresh succeeded
 // (epaper_status.c).
 void daily_wake_drawn(void);
+
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+// A tap of the setup button (button.c's short press, setup complete): ask
+// Muse to redo today's update.
+// `held_at_start`: button_press_held_at_start(), so the release of the press
+// that woke the board (its request already) is no second one.
+void daily_wake_refresh_press(bool held_at_start);
+#endif
+
+// From image_fetch.c, as an image's download begins: a refresh's image is
+// one begun after its request went out.
+void daily_wake_draw_begin(void);
 
 // From the e-paper status backend (epaper_status.c), just before a deep
 // sleep: takes the panel's lock, so no refresh starts or is cut short, and

@@ -108,38 +108,23 @@ static int route(bool wifi_ready)
 
 static bool press_cut(void);
 
-/* The held turn this press's button_down went into is gone without being released (the cut, a failed proof, a
+/* The held turn this press's button_down went into is gone without being released (the cut, a failed proof, its own
  * staleness bound or the link dropped it, the down with it). */
 static bool down_dropped(const mg_proto_t *p)
 {
     return s_down_held && !mg_proto_held_turn(p) && p->capq.ht_live == s_down_ht;
 }
 
-/* The held output's staleness bound is due at t, the protocol's clock (the core's next pump discards it: output_stale).
- */
-static bool stale_due(const mg_proto_t *p, uint32_t t)
-{
-    const mg_capq_t *q = &p->capq;
-    return q->stale_armed && (int32_t)(t - q->stale_at) >= 0 &&
-           !(mg_proto_held_turn(p) && mg_proto_held_turn_queueable(p));
-}
-
 /* A refused press's own empty turn, made after its cut (the cut took any turn before it, and only a press makes one):
- * retired as mg_voice_begin's failure does, but keeping the staleness bound of what waits in front of it. */
+ * retired as mg_voice_begin's failure does. What waits in front of it keeps its own staleness bound (the core's take
+ * leaves it). */
 static void retire_turn(mg_proto_t *p)
 {
-    mg_capq_t *q = &p->capq;
-    if (q->gate) {
+    if (p->capq.gate) {
         (void)mg_proto_turn_drop(p, false);
     }
     if (mg_proto_held_turn(p)) {
-        bool armed = q->stale_armed;
-        uint32_t at = q->stale_at;
         (void)mg_proto_held_turn_take(p, NULL, 0);
-        if (armed && mg_proto_capture_pending(p)) {
-            q->stale_armed = true;
-            q->stale_at = at;
-        }
     }
 }
 
@@ -263,7 +248,7 @@ static bool end(bool keep)
 /* A button_down and its button_up go as a pair, each decided in the mg_lock hold that hands it to the core: a press's
  * own down never goes once the press was cut (a cut between its held turn and its down included); an up goes only
  * for a down that went, on the same link, and not when the held turn that down went into is gone without being
- * released (the cut, a failed proof, the staleness bound or the link dropped it, the down with it, the down's own
+ * released (the cut, a failed proof, its own staleness bound or the link dropped it, the down with it, the down's own
  * handoff included). A key during an app's capture (only a gesture, no route()) is its own pair. */
 static bool gesture(bool down)
 {
@@ -273,19 +258,22 @@ static bool gesture(bool down)
     if (down) {
         /* what the down goes into, read before it goes: the call can pump the queue and expire that turn itself. The
          * protocol's clock is latched for the check and the call, so the due check and the core's pumps see one
-         * instant (released right after the call; nothing in it waits on time) */
+         * instant (released right after the call; nothing in it waits on time). A pump takes the held turn only at its
+         * own staleness bound (3 s after its end, never before it): an earlier capture's bound takes only what waits
+         * in front of it, never the turn or a down queued inside it. */
         uint32_t t = mg_bk_clock_hold();
         bool held = mg_proto_held_turn(p);
         uint32_t ht = p->capq.ht_live, link = mg_bk_link_gen();
-        bool full = p->capq.nctl == MG_CAPQ_CTL_MAX, due = stale_due(p, t);
+        bool full = p->capq.nctl == MG_CAPQ_CTL_MAX, due = mg_proto_held_turn_stale_due(p, t);
         /* a refused press: the eyes said why, and the app gets nothing of it */
         sent = !s_press_refused && !press_cut() && mg_voice_gesture(true);
         mg_bk_clock_release();
         if (sent && held && !mg_proto_held_turn(p) && p->capq.ht_live == ht) {
-            /* the turn went during the call, unreleased: with the control queue full the core pumps before it queues
-             * the down, and a turn that expired there left the down outside it, live (queued after the reset, or sent
-             * at once); otherwise the down was queued inside the turn and went with it */
-            held = !((full && due) || p->capq.nctl > 0);
+            /* the turn went during the call, unreleased, at its own bound: with the control queue full the core pumps
+             * before it queues the down, and a turn that expired there left the down outside it, live (queued behind
+             * what waits in front, or sent at once); otherwise the down was queued inside the turn and went with it
+             * (whatever still waits in front of it: that isn't the down) */
+            held = !(full && due);
         }
         s_down_live = sent;
         s_down_held = sent && held;

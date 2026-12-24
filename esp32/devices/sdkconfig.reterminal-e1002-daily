@@ -21,3 +21,6 @@
 CONFIG_HOMEHUB_DAILY_WAKE=y
 # Muse's guide for a board that is offline most of the day.
 CONFIG_MUSE_DEVICE_GUIDE="devices/guides/reterminal-e1002-daily.md"
+# A tap of the green button (or the press that wakes the board) asks Muse to
+# send today's image again (CONFIG_HOMEHUB_DAILY_WAKE_REFRESH).
+CONFIG_HOMEHUB_DAILY_WAKE_REFRESH=y

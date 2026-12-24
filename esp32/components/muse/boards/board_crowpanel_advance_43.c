@@ -34,6 +34,7 @@
 #include "esp_lv_adapter.h"
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "muse_audio.h"
@@ -52,6 +53,7 @@ static const char *TAG = "board";
 #define I2C_SCL GPIO_NUM_16
 #define I2C_HZ 400000
 #define STC8_ADDR 0x30
+#define BACKLIGHT_TRIES 3   /* a backlight command the STC8 missed goes again */
 #define GT911_ADDR ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS
 
 #define TALK_GPIO GPIO_NUM_0
@@ -64,7 +66,9 @@ static esp_lcd_panel_io_handle_t s_touch_io;
 static esp_lcd_touch_handle_t s_touch;
 static muse_gpio_button_t s_talk;
 static i2s_chan_handle_t s_mic_rx;
-static uint8_t s_backlight = 0;   /* last STC8 backlight command */
+static volatile uint8_t s_backlight = 245;   /* the backlight level asked for (245 = off) */
+static StaticSemaphore_t s_backlight_lock_buf;
+static SemaphoreHandle_t s_backlight_lock;   /* s_backlight is set and sent under it */
 
 static esp_err_t stc8_command(uint8_t command)
 {
@@ -73,6 +77,9 @@ static esp_err_t stc8_command(uint8_t command)
 
 static esp_err_t init(void)
 {
+    if (!s_backlight_lock) {
+        s_backlight_lock = xSemaphoreCreateMutexStatic(&s_backlight_lock_buf);
+    }
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = I2C_SDA,
@@ -81,6 +88,7 @@ static esp_err_t init(void)
         .glitch_ignore_cnt = 7,
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c), TAG, "i2c bus");
+    vTaskDelay(pdMS_TO_TICKS(50));
 
     const i2c_device_config_t stc8_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -89,22 +97,46 @@ static esp_err_t init(void)
     };
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c, &stc8_cfg, &s_stc8), TAG, "STC8 device");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
 
-    /* Command 0 is maximum backlight; 245 is off. */
-    ESP_RETURN_ON_ERROR(stc8_command(0), TAG, "backlight on");
+    /* Command 0 is maximum backlight; 245 is off. Keep off until the first frame renders. */
+    s_backlight = 245;
+    ESP_RETURN_ON_ERROR(stc8_command(s_backlight), TAG, "backlight off");
     return ESP_OK;
+}
+
+/* Sends s_backlight, under s_backlight_lock. The UI asks for a level once,
+ * so one missed command would leave the panel dark under a running UI. */
+static esp_err_t send_backlight(void)
+{
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < BACKLIGHT_TRIES && err != ESP_OK; i++) {
+        err = stc8_command(s_backlight);
+    }
+    return err;
 }
 
 static void set_brightness(int pct)
 {
     pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
-    const uint8_t command = (uint8_t)((100 - pct) * 245 / 100);
-    s_backlight = command;
-    esp_err_t err = stc8_command(command);
+    xSemaphoreTake(s_backlight_lock, portMAX_DELAY);
+    s_backlight = (uint8_t)((100 - pct) * 245 / 100);
+    esp_err_t err = send_backlight();
+    xSemaphoreGive(s_backlight_lock);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "set backlight to %d%%: %s", pct, esp_err_to_name(err));
     }
+}
+
+/* The V1.3 notes list 0-245 as backlight levels, so the microphone path's
+ * command 2 may have changed the backlight: put back the level asked for.
+ * Under the lock, a level the UI asks for meanwhile is sent after it, never
+ * overwritten by the older one. */
+static esp_err_t restore_backlight(void)
+{
+    xSemaphoreTake(s_backlight_lock, portMAX_DELAY);
+    esp_err_t err = send_backlight();
+    xSemaphoreGive(s_backlight_lock);
+    return err;
 }
 
 static esp_err_t recover_touch(void)
@@ -114,10 +146,13 @@ static esp_err_t recover_touch(void)
         .mode = GPIO_MODE_OUTPUT,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_RETURN_ON_ERROR(stc8_command(250), TAG, "STC8 touch recovery");
+    esp_err_t err = stc8_command(250);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "STC8 touch recovery command: %s", esp_err_to_name(err));
+    }
     ESP_RETURN_ON_ERROR(gpio_config(&pulse_cfg), TAG, "touch recovery pin");
     ESP_RETURN_ON_ERROR(gpio_set_level(TOUCH_RECOVERY_GPIO, 0), TAG, "touch recovery low");
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(120));
     ESP_RETURN_ON_ERROR(gpio_reset_pin(TOUCH_RECOVERY_GPIO), TAG, "touch recovery release");
     vTaskDelay(pdMS_TO_TICKS(100));
     return i2c_master_probe(s_i2c, GT911_ADDR, 100);
@@ -230,7 +265,10 @@ static lv_display_t *display_start(lv_indev_t **touch)
             .flags = {
                 .hsync_idle_low = 1,
                 .vsync_idle_low = 1,
-                .pclk_idle_high = 1,
+                /* LovyanGFX Bus_RGB.inl maps pclk_idle_high = 1 to
+                 * lcd_ck_out_edge = 1 (lcd_ck_idle_edge = 0), which in
+                 * ESP-IDF is pclk_active_neg = 1. */
+                .pclk_active_neg = 1,
             },
         },
         .data_width = 16,
@@ -352,9 +390,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
     /* STC8 command 248 enables the speaker amplifier. */
     ESP_RETURN_ON_ERROR(stc8_command(248), TAG, "speaker amplifier");
-    /* The V1.3 notes list 0-245 as backlight levels, so command 2 may have
-     * changed the backlight the UI already set: put it back. */
-    ESP_RETURN_ON_ERROR(stc8_command(s_backlight), TAG, "restore backlight");
+    ESP_RETURN_ON_ERROR(restore_backlight(), TAG, "restore backlight");
     audio_codec_i2s_cfg_t tx_data_cfg = { .port = I2S_NUM_1, .tx_handle = tx };
     const audio_codec_data_if_t *tx_data = audio_codec_new_i2s_data(&tx_data_cfg);
     ESP_RETURN_ON_FALSE(tx_data, ESP_ERR_NO_MEM, TAG, "speaker data interface");
@@ -396,11 +432,17 @@ static esp_err_t power_off(void)
     return ESP_FAIL;
 }
 
+static void safe_display_off(void)
+{
+    init();   /* I2C bus and STC8 only: keeps the backlight off (245) in SAFE mode */
+}
+
 static const muse_board_t s_board = {
     .name = "Elecrow CrowPanel Advance 4.3 V1.3",
     .width = LCD_W,
     .height = LCD_H,
     .round = false,
+    .no_ring = true,
     .touch = true,
     .touch_talk = true,
     .diagonal_in = 4.3f,
@@ -408,6 +450,7 @@ static const muse_board_t s_board = {
     .talk_hint = { LV_ALIGN_BOTTOM_LEFT, 8, -8 },
     .frame_ms = 40,
     .init = init,
+    .safe_display_off = safe_display_off,
     .display_start = display_start,
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,

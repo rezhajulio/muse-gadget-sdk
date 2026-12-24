@@ -155,8 +155,6 @@ static esp_err_t init(void)
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_aux, AUX_GPIO), TAG, "aux button");
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
-    s_aux.pressed = gpio_get_level(AUX_GPIO) == 0;
 
     return init_encoder();
 }

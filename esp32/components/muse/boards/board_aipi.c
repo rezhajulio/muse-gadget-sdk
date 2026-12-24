@@ -97,8 +97,6 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c), TAG, "i2c");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_aux, AUX_GPIO), TAG, "aux button");
-    /* The power button is held at boot; don't count that as a press. */
-    s_aux.pressed = gpio_get_level(AUX_GPIO) == 0;
 
     gpio_config_t chg = {
         .pin_bit_mask = 1ULL << CHARGE_GPIO,

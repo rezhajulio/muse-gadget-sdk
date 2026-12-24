@@ -36,6 +36,8 @@ static void pixel_owner_changed(const char *key) {
     if(!strcmp(key,"rp_open") || !strcmp(key,"tok_update")) {
         muse_pixel_avatar_journal_changed();return;
     }
+    /* Not CONFIG_PIXEL_PAIR_ID_KEY: a new pairing writes it with setup_complete, and the pixel probe creating
+     * one for an older pairing changes no owner. */
     const char *keys[]={"refresh_token","access_token","auth_token","node_id","noise_host","vm_url","setup_complete","avatar_vm"};
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++) {
         if(!strcmp(key,keys[i])) {
@@ -125,6 +127,7 @@ static const char *const REPROVISION_KEYS[][2] = {
     {"vm_url", "rp_vm"},
     {"setup_vm", "rp_svm"},   // the VM setup named (app.c save_setup_vm())
     {"node_id", "rp_node"},
+    {CONFIG_PIXEL_PAIR_ID_KEY, "rp_pairid"},
     {"tok_exp", "rp_exp"},   // the pair's access_expires_at, which goes with it
     // The device key and its VM binding (provision_v2 replaces them): a
     // re-setup that fails puts the old binding back with the old tokens.
@@ -578,7 +581,7 @@ bool config_clear_pairing(void) {
     static const char *const first[] = {"api_url", "api_url_v2", "noise_host", "rp_open"};
     static const char *const keys[] = {
         "rp_at", "rp_rt", "rp_auth", "rp_k", "rp_wifi", "rp_user",
-        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_svm", "rp_node", "rp_exp",
+        "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_svm", "rp_node", "rp_pairid", "rp_exp",
         "rp_dk", "rp_dkid", "rp_bvm", "rp_bvk", TOKEN_JOURNAL_KEY,
         "access_token",
         "refresh_token",
@@ -589,6 +592,7 @@ bool config_clear_pairing(void) {
         "pair_sdk_hint",
         "mg_proof_k",
         "node_id",       // goes with the tokens it names
+        CONFIG_PIXEL_PAIR_ID_KEY, // stable opaque id for one committed pairing
         "avatar_vm",     // avatar sync's VM: every image erases it, whether or not it syncs the avatar
         "tok_exp",
         "tok_update",
@@ -778,7 +782,7 @@ bool config_make_room_for_reset(bool forget_wifi) {
     // gadget's proof key (setup_boot.h), all kept, and the re-provisioning
     // journal is left alone. A power cut from here leaves the owner a gadget to
     // reset again, never an unpaired one that kept their data.
-    static const char *const keys[] = {"username", "pair_sdk_hint", "avatar_vm", "refresh_token"};
+    static const char *const keys[] = {"username", "pair_sdk_hint", "avatar_vm", "refresh_token", CONFIG_PIXEL_PAIR_ID_KEY};
     // A Wi-Fi trial's copies of the networks go too (with no name, wifi_known
     // never reads them); the first network's kind stays with its name, so its
     // password gone never makes it an open network (wifi_known.h).

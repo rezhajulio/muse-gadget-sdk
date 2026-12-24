@@ -79,6 +79,27 @@ gadget, and a reload fills it in; unticking, **Forget saved token** and
 The token never reaches the session log or Save log, only its length and
 SHA-256 prefix.
 
+## Optional local flash backup
+
+In desktop browsers with a folder picker, select **Back up flash before
+installing** and choose a private, unsynced folder. Then connect and confirm
+the install as usual. The backup goes into a new file there,
+`gadget-private-<date>-<time>.bin`; no file already in the folder is
+replaced. (A save-file picker would empty an existing file it was given
+before the page could refuse it.) The file can contain tokens, Wi-Fi
+passwords, recordings and pairing keys. Never share it or restore it onto
+another gadget.
+
+Before either erase or write, the installer reads the detected flash in
+256 KiB blocks, reopens the saved file and compares it byte for byte with
+a second device read; the dialog shows its progress and the board's usual
+warnings. Keep USB connected. This may take several minutes. An unknown
+capacity, a failed read or a mismatch stops the install. A retry from the
+same dialog after a failed erase or write keeps that backup and takes no
+other. Keep your original backup if a later write fails. The file contains
+raw bytes, with no browser restore or portability guarantee. No backup data
+is uploaded.
+
 ## Updates say what happened
 
 - **Done only after reading the version back.** Once ESP Web Tools has
@@ -159,6 +180,14 @@ it doesn't after an install, the page skips the version read back and the token,
 and says to unplug the gadget and use Check version and Send token. These limits
 cover stopping the read and closing the port, not the read back and token send
 that follow.
+
+## Checking the write
+
+After writing, the installer asks the ESP loader to checksum each region
+before reporting completion. The manifest includes the length and MD5
+checksum supported by the loader. This detects accidental transfer and flash
+errors. It does not authenticate the publisher. A missing response or a
+mismatch stops the install without repeating the write.
 
 ## Device settings
 

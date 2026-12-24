@@ -1576,6 +1576,11 @@ bool muse_chat_incoming(void)
     return false;   /* replies come on the turn's own session */
 }
 
+bool muse_chat_reply_waiting(void)
+{
+    return false;
+}
+
 muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
     pump();

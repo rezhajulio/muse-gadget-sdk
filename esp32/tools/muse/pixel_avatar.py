@@ -49,6 +49,30 @@ def generation(board):
     return key
 
 
+def local_pairing_key(board):
+    board.write_line('pixel.local.assets')
+    data = json.loads(receive(board, '@pixel_local_assets '))
+    key = data.get('pairing_key')
+    if type(key) is not str or len(key) != 64 or any(c not in '0123456789abcdefABCDEF' for c in key):
+        raise ValueError('Invalid USB pairing key')
+    return key.lower()
+
+
+def bind_pack(pack, key):
+    """Bind an already validated v1/v2 pack to this pairing without recompiling it."""
+    if type(key) is not str or len(key) != 64 or any(c not in '0123456789abcdefABCDEF' for c in key):
+        raise ValueError('Invalid USB pairing key')
+    binding = bytes.fromhex(key)
+    candidate = bytearray(pack)
+    if len(candidate) < 64:
+        raise ValueError('Invalid pixel pack')
+    candidate[24:56] = binding
+    struct.pack_into('<I', candidate, 60, zlib.crc32(candidate[:60]))
+    rebound = bytes(candidate)
+    validate_pack(rebound)
+    return rebound
+
+
 def read_image(board):
     from PIL import Image
     board.write_line('avatar')
@@ -175,22 +199,29 @@ def compile_action_sources(port, output, preview, action_specs, profile, colors,
     }, sort_keys=True))
 
 
-def install(port, path, enable=True):
-    with open(path, 'rb') as source:
-        pack = source.read(65537)
+def install(port, path, enable=True, source='avatar'):
+    with open(path, 'rb') as pack_file:
+        pack = pack_file.read(65537)
     meta = validate_pack(pack)
     with chat.Board(port) as board:
         status = board.status(timeout=5)
         if not status or not status.get('device', {}).get('link', {}).get('paired'):
             raise RuntimeError('The paired gadget must answer before installation')
-        if generation(board) != meta['source_key']:
-            raise ValueError('Avatar generation changed: compile the current avatar first')
+        if source == 'local':
+            key = local_pairing_key(board)
+            pack = bind_pack(pack, key)
+            meta = validate_pack(pack)
+        else:
+            key = generation(board)
+            if key != meta['source_key']:
+                raise ValueError('Avatar generation changed: compile the current avatar first')
         def command(line, prefix='@pixel_install ', timeout=10):
             board.write_line(line)
             if receive(board, prefix, timeout) != 'ok':
                 raise RuntimeError('Device rejected the pixel pack or storage is unavailable')
         try:
-            command('pixel.begin=%d,%s' % (len(pack), meta['source_key']))
+            prefix = 'pixel.local.begin=' if source == 'local' else 'pixel.begin='
+            command('%s%d,%s' % (prefix, len(pack), meta['source_key']))
             for offset in range(0, len(pack), 600):
                 command('pixel.chunk=%d:%s' % (offset, base64.b64encode(pack[offset:offset + 600]).decode('ascii')))
             command('pixel.commit', timeout=30)
@@ -200,6 +231,8 @@ def install(port, path, enable=True):
             except Exception:
                 pass
             raise
+        if source == 'local':
+            command('pixel.source=local', prefix='@pixel_source ')
         if enable:
             command('pixel.on', prefix='@pixel_setting ')
         board.write_line('pixel')
@@ -231,6 +264,8 @@ def main():
     anim.add_argument('--remove-white-background', action='store_true')
     inst = commands.add_parser('install')
     inst.add_argument('--port', required=True)
+    inst.add_argument('--source', choices=('avatar', 'local'), default='avatar',
+                      help='bind to the current avatar image or this pairing')
     inst.add_argument('--no-enable', action='store_true', help='Install without changing the selected avatar style')
     inst.add_argument('pack')
     args = parser.parse_args()
@@ -243,7 +278,7 @@ def main():
                                    args.profile, args.colors, args.dither, args.frame_ms,
                                    args.once, args.loop, args.remove_white_background)
         else:
-            install(args.port, args.pack, enable=not args.no_enable)
+            install(args.port, args.pack, enable=not args.no_enable, source=args.source)
     except (AvatarError, RuntimeError, ValueError, OSError, TimeoutError, chat.BoardError) as error:
         # No credential or private image content is part of these fixed failures.
         print(str(error), file=sys.stderr)

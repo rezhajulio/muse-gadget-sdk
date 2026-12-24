@@ -29,9 +29,11 @@ import asyncio
 import base64
 import concurrent.futures
 import enum
+import fcntl
 import json
 import logging
 import os
+import queue
 import random
 import re
 import signal
@@ -43,7 +45,7 @@ from dataclasses import dataclass, field
 from musegadget import (
     __version__, config, device_guide, error_report, muse_api, reaper, server_hosts, tls,
 )
-from musegadget.executor import Executor
+from musegadget.executor import ADMITTED, Executor
 from musegadget.identity import Identity
 from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, MAX_CONCURRENT_INVOKES, DeviceDescription, HttpStreamError,
@@ -65,9 +67,12 @@ MAX_LOCAL_REQUEST = 4 * 1024 * 1024  # room for a 2 MiB image in base64
 MAX_WAIT_S = 600
 REPLY_POLL_S = 0.5
 CLEANUP_S = 2.0
+OWNER_CHECK_S = 5.0   # at most, for a write's owner check to read the pairing (a stalled mount refuses it)
+REMOVAL_WAIT_S = 5.0   # at most, at shutdown, for a pending removal's mark and cleanup
 MAX_HELD_EVENTS = 64
 MAX_HELD_TEXT_BYTES = 64 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+_UNSEEN = object()   # no pairing read yet: the first one read is nobody's change
 # How often a session checks that its pairing is still the one saved (a local unpair or pairing changes it).
 OWNER_POLL_S = 1.0
 # Device access tokens live about 4 hours; rotate at 3.
@@ -126,6 +131,24 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
+GONE, VALID, INVALID, UNCLEAR, REJECTED = (config.GONE, config.VALID, config.INVALID, config.UNCLEAR,
+                                           config.REJECTED)
+
+
+def _pairing_state() -> tuple[str, dict | None]:
+    """config.pairing_state(), with content that isn't a record (a partial
+    write) taken as can't tell: read again, nothing changed."""
+    state, pairing = config.pairing_state()
+    return (UNCLEAR, None) if state == INVALID and pairing is None else (state, pairing)
+
+
+def _still(pairing: dict) -> bool:
+    """Whether the saved pairing is still this one; an unclear read counts as
+    unchanged, and it is read again after the wait."""
+    state, current = _pairing_state()
+    return state == UNCLEAR or current == pairing
+
+
 class Rotation(enum.Enum):
     """How a device token rotation (rotate_tokens()) ended."""
     SAVED = "saved"             # the rotated pair is saved
@@ -142,7 +165,7 @@ def rotate_tokens(pairing: dict, node_id: str, api: str, sdk_token: str | None) 
     whatever awaits the result (a stopping or cancelled service) can't lose it. Never raises for the network or the
     disk: a rotation that can't journal doesn't start, and a pair that can't be saved leaves the journal."""
     with config.owner_lock():
-        if config.load_json(config.PAIRING_FILE) != pairing:
+        if not _saved_is(pairing):
             return Rotation.REPLACED, None
         try:
             cut_before = config.begin_rotation(pairing)
@@ -161,12 +184,19 @@ def rotate_tokens(pairing: dict, node_id: str, api: str, sdk_token: str | None) 
             "pairing_id": config.pairing_owner(pairing),
         }
         with config.owner_lock():
-            if config.load_json(config.PAIRING_FILE) != pairing:
-                log.warning("pairing changed while its token rotated; not saving the rotated one")
+            if not _saved_is(pairing):
+                log.warning("pairing changed (or couldn't be read) while its token rotated; not saving the rotated one")
                 return Rotation.REPLACED, None
             try:
                 config.save_json(config.PAIRING_FILE, rotated)
             except OSError as exc:
+                if _saved_is(rotated):
+                    # In place, and only the directory's sync failed: the device's pairing now, as save_pairing()
+                    # takes one. The journal stays: should a power cut bring back the pair before, its token is
+                    # known to have been presented.
+                    log.warning("rotated device token saved, but its directory couldn't be synced (%s)",
+                                type(exc).__name__)
+                    return Rotation.SAVED, rotated
                 # The journal stays: the token this pairing still has may now be one behind.
                 log.error("rotated device token not saved (%s); the saved pair is the one before",
                           type(exc).__name__)
@@ -181,9 +211,17 @@ def rotate_tokens(pairing: dict, node_id: str, api: str, sdk_token: str | None) 
         return Rotation.UNANSWERED, None
     if not cut_before:
         with config.owner_lock():
-            if config.load_json(config.PAIRING_FILE) == pairing:
+            if _saved_is(pairing):
                 config.end_rotation()   # only this attempt journalled it, and it provably didn't use the token
     return Rotation.NOT_USED, None
+
+
+def _saved_is(pairing: dict) -> bool:
+    """Whether the saved pairing is still ``pairing``, and one to use (config.pairing_state()), for a rotation: one
+    that can't be read, or is marked removed, isn't, so nothing is sent or saved for it and the loop reads it again
+    (the service keeps running)."""
+    state, current = _pairing_state()
+    return state in (VALID, INVALID) and current == pairing
 
 
 def _rotation_thread(pairing: dict, node_id: str, api: str, sdk_token: str | None) -> concurrent.futures.Future:
@@ -202,11 +240,49 @@ def _rotation_thread(pairing: dict, node_id: str, api: str, sdk_token: str | Non
     return future
 
 
-def forget_owner_of(pairing: dict) -> None:
-    """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
-    while the session that heard it ran, whose new owner's state stays."""
-    if not config.forget_owner(pairing=pairing):
-        log.warning("paired again meanwhile: the new pairing and its state stay")
+class _OwnerRead(threading.Thread):
+    """One read of the saved pairing for a write's owner check, under the shared owner lock, in a thread of its own:
+    a stalled mount holds up only this thread. Whoever waits for it gives it up at its deadline (give_up()), which
+    lets go of the lock at once, while the read may still be out: a read that never comes back holds off no
+    pairing, unpair or record of the service's (error_report.py's, as it stops) past that deadline."""
+
+    def __init__(self, read) -> None:
+        super().__init__(name="musegadget-owner-check", daemon=True)
+        self._read = read
+        self._mutex = threading.Lock()
+        self._locked: int | None = None   # the descriptor that holds the lock, while this thread holds it
+        self._given_up = False
+        self._snapshot = None
+
+    def run(self) -> None:
+        try:
+            with config.owner_lock(blocking=False, shared=True) as fd:   # one snapshot, classified as it is
+                with self._mutex:
+                    if self._given_up:
+                        return
+                    self._locked = fd
+                try:
+                    snapshot = self._read()
+                finally:
+                    with self._mutex:   # before the descriptor closes: give_up() never touches a closed one
+                        self._locked = None
+                with self._mutex:
+                    if not self._given_up:
+                        self._snapshot = snapshot
+        except OSError:   # held elsewhere, or not to be read: can't tell now
+            pass
+
+    def give_up(self):
+        """The snapshot, if the read finished; from now on, none, and the lock is let go of if still held."""
+        with self._mutex:
+            self._given_up = True
+            if self._locked is not None:
+                # The same open file the lock is on, still open (the thread closes it only once it has cleared
+                # this): unlocked here, whatever the read is waiting on.
+                fcntl.flock(self._locked, fcntl.LOCK_UN)
+                self._locked = None
+            return self._snapshot
+
 
 @dataclass
 class Backoff:
@@ -256,6 +332,18 @@ class Service:
     # One waiting request at a time per chat: Muse's replies don't name the
     # message they answer, so two waits on one chat would take each other's.
     _reply_waits: dict[str, tuple[asyncio.Lock, int]] = field(default_factory=dict, init=False, repr=False)
+    # The pairing the loop last ran with, or rotated to: any other one is
+    # another owner (unpaired, paired again, paired after being unpaired).
+    _pairing_seen: object = field(default=_UNSEEN, init=False, repr=False)
+    # A pairing the Muse removed or revoked whose cleanup on disk didn't go
+    # through: never connected with again while it is the one saved.
+    _rejected: dict | None = field(default=None, init=False, repr=False)
+    _rejected_hold: bool = field(default=False, init=False, repr=False)   # its removal sets it aside (config.reject)
+    _owner_reader: threading.Thread | None = field(default=None, init=False, repr=False)   # one at a time
+    # Removals for the cleanup worker (_clean_up), and the worker.
+    _cleanups: queue.Queue = field(default_factory=queue.Queue, init=False, repr=False)
+    _cleaner: threading.Thread | None = field(default=None, init=False, repr=False)
+    _unqueued: tuple | None = field(default=None, init=False, repr=False)   # (pairing, hold): no worker started
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -264,6 +352,25 @@ class Service:
         self._stop.set()
 
     async def run(self) -> None:
+        try:
+            await self._run()
+        finally:
+            try:
+                cleaner = self._cleaner
+                if cleaner is not None and cleaner.is_alive():   # a removal still pending is written first
+                    self._cleanups.put(None)
+                    await asyncio.to_thread(cleaner.join, REMOVAL_WAIT_S)
+                elif self._unqueued is not None:   # no worker: here, without waiting on the owner lock
+                    await self._remove_before_stopping(*self._unqueued)
+            finally:   # writes in progress can't go on in another process: their files go, whatever happened
+                close = getattr(self.executor, "close", None)
+                if callable(close):
+                    try:
+                        await asyncio.to_thread(close)
+                    except Exception as exc:  # noqa: BLE001 - stopping anyway
+                        log.warning("couldn't remove unfinished writes (%s)", type(exc).__name__)
+
+    async def _run(self) -> None:
         try:
             self.describe()
         except ValueError as exc:
@@ -281,7 +388,31 @@ class Service:
         backoff = Backoff()
         token_rejected = False
         while not self._stop.is_set():
-            pairing = config.load_json(config.PAIRING_FILE)
+            state, pairing = _pairing_state()
+            # Another owner only when the pairing is gone or a valid one names
+            # another (config.pairing_owner(): a token rotation keeps it, even
+            # one this loop didn't see saved): an unclear read changes nothing.
+            if state in (GONE, VALID):
+                if self._pairing_seen is not _UNSEEN and (
+                        config.pairing_owner(pairing) != config.pairing_owner(self._pairing_seen)):
+                    # Paired after being unpaired too: a write an old command
+                    # started meanwhile goes to nobody.
+                    await self._owner_changed()
+                self._pairing_seen = pairing
+            if state == REJECTED and pairing != self._rejected:   # marked removed (before a restart, too)
+                self._rejected, self._rejected_hold = pairing, False   # a note set aside before stays (config.reject)
+            if self._rejected is not None:
+                if state == GONE or (state == VALID and pairing != self._rejected):
+                    self._rejected, self._rejected_hold = None, False
+                else:   # still the removed one, or can't tell: cleaned up again, never connected with
+                    if pairing == self._rejected and not self._cleanups.unfinished_tasks:
+                        self._clean_up(pairing, self._rejected_hold)   # set aside, if it was to be
+                    await self._sleep(UNPAIRED_POLL_S)
+                    continue
+            if state == UNCLEAR:
+                log.warning("couldn't read the pairing or its removal mark; trying again")
+                await self._sleep(UNPAIRED_POLL_S)
+                continue
             if not pairing:
                 log.info("not paired; run `musegadget pair` to set up")
                 await self._sleep(UNPAIRED_POLL_S)
@@ -299,7 +430,7 @@ class Service:
             if self._stop.is_set():
                 return   # a rotation under way had its bounded wait (_await_rotation)
             if refreshed is None:
-                if config.load_json(config.PAIRING_FILE) == pairing:   # unchanged: try again later
+                if _still(pairing) and self._rejected is None:   # unchanged: try again later
                     await self._sleep(TOKEN_RETRY_S)
                 continue
             pairing = refreshed
@@ -315,8 +446,11 @@ class Service:
                 if await self._maybe_refresh(pairing, force=True) is None:
                     if self._stop.is_set():
                         return
-                    if config.load_json(config.PAIRING_FILE) == pairing:   # else changed meanwhile: read it now
+                    if _still(pairing) and self._rejected is None:   # unchanged: try again later
                         await self._sleep(TOKEN_RETRY_S)
+                    # Revoked (the pairing is gone): straight back to the top,
+                    # where the last owner's writes are let go of at once,
+                    # not after the wait.
                 elif token_rejected:
                     # Allow one immediate retry with the first refreshed token.
                     # Repeated rejection must not spin through successful refreshes.
@@ -331,14 +465,16 @@ class Service:
                 continue
 
             outcome, lasted = await self._session(vm, pairing)
+            if outcome is Outcome.UNPAIRED:   # the Muse removed it (its session may have removed the pairing)
+                if self._rejected is not pairing:   # not queued already, as the session ended; first, so a
+                    self._reject(pairing)           # cancel during the executor's hook can't skip it
+                await self._owner_changed()   # at once, whatever the cleanup on disk manages
+                log.warning("pairing removed; run `musegadget pair` to set up again")
+                continue
             if (self._owner_gone or not config.pairing_is(config.pairing_owner(pairing))) and not self._stop.is_set():
                 continue   # the pairing was removed or replaced: read the one there is now
             if outcome is Outcome.STOPPED:
                 return
-            if outcome is Outcome.UNPAIRED:
-                forget_owner_of(pairing)
-                log.warning("pairing removed; run `musegadget pair` to set up again")
-                continue
             healthy = lasted >= HEALTHY_SESSION_S
             if healthy:
                 backoff.reset()
@@ -350,6 +486,20 @@ class Service:
                      else backoff.next_delay())
             log.info("reconnecting in %.0fs", delay)
             await self._sleep(delay)
+
+    async def _owner_changed(self) -> None:
+        """Another owner, or none: nothing of the last one's stays with the
+        executor. Its unfinished uploads go at once; their files are removed
+        in the background, so the next session never waits on disk."""
+        release = getattr(self.executor, "release", None)
+        close = getattr(self.executor, "close", None)
+        try:
+            if callable(release):
+                release()
+            elif callable(close):   # an executor of the gadget's own
+                await asyncio.to_thread(close)
+        except Exception as exc:  # noqa: BLE001 - the service keeps running; the next cleanup tries again
+            log.warning("couldn't let go of the last owner's unfinished writes (%s)", type(exc).__name__)
 
     def describe(self) -> DeviceDescription:
         """Describe the device to register with Muse for each session."""
@@ -366,6 +516,126 @@ class Service:
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
         """Handle one command from Muse. LinkSession calls this in a worker thread."""
         return self.executor.run(name, params, timeout_ms)
+
+    def _bound_run_command(self, generation):
+        """run_command for one session's commands, carrying the executor's
+        generation as the session began (executor.ADMITTED): a command still
+        running after the owner changed, however long an override keeps it
+        before it reaches the executor, writes nothing of the next owner's."""
+        if hasattr(self.executor, "owner_check"):
+            self.executor.owner_check = self._owner_current
+
+        def run(name: str, params: dict, timeout_ms: int | None = None) -> dict:
+            token = ADMITTED.set(generation)
+            try:
+                return self.run_command(name, params, timeout_ms)
+            finally:
+                ADMITTED.reset(token)
+        return run
+
+    def _owner_current(self, admitted: int) -> bool:
+        """Asked right before a write's child starts (the executor's gate),
+        after every wait: False if the pairing is gone (a local unpair) or
+        another replaced it since the loop last looked, and then the last
+        owner's writes go at once, if they are still the current ones. Read
+        under the owner lock, without waiting for it: while it is held (a
+        pairing being saved or rotated) the write is refused, to be sent
+        again, so a token rotation is never taken for a change."""
+        if self._pairing_seen is _UNSEEN:   # no pairing read yet: nothing to compare
+            return True
+        reader = self._owner_reader
+        if reader is not None and reader.is_alive():   # the last one is still out (a stalled mount): no other
+            return False
+        reader = _OwnerRead(lambda: (*_pairing_state(), self._pairing_seen))
+        try:
+            reader.start()
+        except RuntimeError:
+            return False
+        self._owner_reader = reader
+        reader.join(OWNER_CHECK_S)
+        # Past its deadline it is given up: it lets go of the owner lock now, whatever its read is waiting on, and
+        # an answer it gets later counts for nothing.
+        snapshot = reader.give_up()
+        if snapshot is None:   # stalled, or the lock held: refused, to be sent again
+            return False
+        state, pairing, seen = snapshot
+        if state in (UNCLEAR, INVALID):   # refused for now, the write kept
+            return False
+        # The same owner (config.pairing_owner()): a token rotation keeps it, and its thread saves the rotated
+        # pair before the loop records it as seen.
+        if state == VALID and (pairing == seen or config.pairing_owner(pairing) == config.pairing_owner(seen)):
+            return True
+        self.executor.release(admitted)   # gone, removed, or another owner's
+        return False
+
+    def _reject(self, pairing: dict, hold: bool = False) -> None:
+        """A pairing the Muse removed or revoked: never connected with again,
+        here at once, and (once the worker marks it, config.reject) after a
+        restart, until its cleanup goes through or another one is saved.
+        ``hold``: refused after a cut token rotation, set aside
+        (config.reject(hold=True)), through every retry."""
+        self._rejected, self._rejected_hold = pairing, hold
+        self._clean_up(pairing, hold)
+
+    def _clean_up(self, pairing: dict, hold: bool = False) -> None:
+        """The mark and the owner's state on disk, in the cleanup worker: the
+        event loop never waits on the owner lock or the disk."""
+        if self._cleaner is None or not self._cleaner.is_alive():
+            cleaner = threading.Thread(target=self._cleaning, name="musegadget-cleanup", daemon=True)
+            try:
+                cleaner.start()
+            except RuntimeError as exc:   # no thread for now: still rejected here, tried again from the loop
+                log.warning("couldn't start the cleanup (%s)", type(exc).__name__)
+                self._unqueued = (pairing, hold)   # and at the end
+                return
+            self._cleaner = cleaner
+        self._unqueued = None
+        self._cleanups.put((pairing, hold))
+
+    def _cleaning(self) -> None:
+        pending = None   # a removal whose pairing couldn't be read: tried again, and until the deadline at the end
+        while True:
+            removal = self._cleanups.get()
+            try:
+                if removal is None:
+                    deadline = time.monotonic() + REMOVAL_WAIT_S
+                    while pending is not None and self._remove(*pending) is None and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    return
+                pending = removal if self._remove(*removal) is None else None
+            finally:
+                self._cleanups.task_done()
+
+    @staticmethod
+    async def _remove_before_stopping(pairing: dict, hold: bool = False) -> None:
+        deadline, failed = time.monotonic() + REMOVAL_WAIT_S, None
+        while True:
+            try:   # the lock held elsewhere, or any other error: tried again until the deadline
+                if config.reject(pairing, blocking=False, hold=hold) is not None:
+                    return
+            except OSError as exc:
+                failed = exc
+            if time.monotonic() >= deadline:
+                log.warning("the last removal didn't finish before the service stopped (%s)",
+                            type(failed).__name__ if failed is not None else "not read")
+                return
+            await asyncio.sleep(0.1)
+
+    @staticmethod
+    def _remove(pairing: dict, hold: bool = False) -> bool | None:
+        try:
+            done = config.reject(pairing, hold=hold)
+        except OSError as exc:   # tried again the next time the owner is found gone
+            log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
+            return None
+        if done is False:
+            log.warning("paired again meanwhile: the new pairing and its state stay")
+        elif done is None:
+            log.warning("couldn't read the pairing to remove it; trying again")
+        elif hold:
+            log.error("the Muse refused the device token after a token rotation was cut short; the pairing is "
+                      "set aside: run `musegadget pair` to set up again")
+        return done
 
     async def serve(self, session: LinkSession, vm: dict, stop: asyncio.Event) -> Outcome:
         """Run one session until it ends or ``stop`` is set, and return how it ended.
@@ -385,15 +655,26 @@ class Service:
             log.warning("the VM chosen has no id a session can name; trying again later")
             return Outcome.CLOSED, 0.0
         owner = config.pairing_owner(pairing)
+        generation = getattr(self.executor, "generation", None)
+        if not isinstance(generation, int) or isinstance(generation, bool):
+            generation = None
+        release, heard = getattr(self.executor, "release", None), []
+
+        def on_unpaired():   # its writes go at once, unless a newer owner's are already current
+            heard.append(True)
+            self._reject(pairing)   # marked as soon as it is heard, first: nothing after it can skip it
+            if generation is not None and callable(release):
+                release(generation)
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=muse_api.vm_session_id(vm),
             vm_auth_token=vm["vm_auth_token"],
             device=self.describe(),
-            run_command=self.run_command,
+            run_command=self._bound_run_command(generation),
             invoke_slots=self._invoke_slots,
             # Nothing goes on it, and none of its commands starts, once its pairing is removed or replaced.
             owner_guard=lambda: config.pairing_is(owner),
+            on_unpaired=on_unpaired,
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()
@@ -406,6 +687,8 @@ class Service:
         reporter = asyncio.ensure_future(self._report_crash(session, crash)) if crash else None
         try:
             outcome = await self.serve(session, vm, stop)
+            if outcome is Outcome.UNPAIRED and self._rejected is not pairing:   # queued before any teardown
+                self._reject(pairing)
         except Exception as exc:
             log.warning("session failed: %s: %s", type(exc).__name__, exc)
             outcome = Outcome.CLOSED
@@ -415,6 +698,8 @@ class Service:
                 if task is not None:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+        if heard:   # even if a shutdown ended the session first: the removal is cleaned up
+            outcome = Outcome.UNPAIRED
         lasted = time.monotonic() - (session.registered_at or time.monotonic())
         log.info("session ended: %s after %.0fs", outcome.value, time.monotonic() - started)
         return outcome, lasted
@@ -461,7 +746,7 @@ class Service:
         except Exception as exc:
             log.info("could not report the previous crash: %s", type(exc).__name__)
             return
-        error_report.mark_sent()
+        error_report.mark_sent(report=message["report"])   # never sent again, even while its removal waits
         log.info("reported the previous crash to the Muse")
 
     def _start_wake(self, vm: dict, pairing: dict, api: str) -> None:
@@ -562,7 +847,7 @@ class Service:
 
         Returns None only when a due refresh failed and the old token should
         not be used yet; the pairing is removed when its refresh token was
-        refused, and held (config.hold_pairing()) when a rotation of that
+        refused, and held (config.reject(hold=True)) when a rotation of that
         token was cut short or went unanswered before.
         """
         if not force and pairing.get("access_token_saved_at", 0) > time.time() - TOKEN_REFRESH_AGE_S:
@@ -575,27 +860,37 @@ class Service:
             # Sent again now, a rotation the API took but whose answer was lost would take the last one it allows.
             return None if force else pairing
         self._last_refresh_attempt = time.monotonic()
-        result = await self._await_rotation(_rotation_thread(
+        rotation = _rotation_thread(
             pairing, self.identity.node_id, muse_api.api_root(pairing.get("api_url_v2", "")), self.sdk_token,
-        ))
+        )
+        try:
+            result = await self._await_rotation(rotation)
+        except asyncio.CancelledError:
+            # Cancelled, the rotation had its bounded wait: a refusal that came back is still acted on, queued for
+            # the cleanup worker (run() gives it its own bounded wait as it ends), never left for a fresh start to
+            # take the refused pairing for a good one.
+            if rotation.done() and rotation.exception() is None:
+                outcome, _ = rotation.result()
+                if outcome in (Rotation.REFUSED, Rotation.REFUSED_AFTER_CUT):
+                    self._reject(pairing, hold=outcome is Rotation.REFUSED_AFTER_CUT)
+            raise
         if result is None:
             return None   # stopping, past the wait: the saved pair is whole
         outcome, rotated = result
         if outcome is Rotation.SAVED:
             self._unanswered = ("", float("-inf"))
+            self._pairing_seen = rotated   # the same owner
             return rotated
         if outcome is Rotation.UNANSWERED:
             self._unanswered = (config.token_hash(pairing.get("refresh_token")), time.monotonic())
             return None if force else pairing
-        if outcome is Rotation.REFUSED_AFTER_CUT:
-            if config.hold_pairing(pairing):
-                log.error("the Muse refused the device token after a token rotation was cut short; the pairing is "
-                          "set aside: run `musegadget pair` to set up again")
-            else:
-                log.warning("paired again meanwhile: the new pairing and its state stay")
+        if outcome is Rotation.REFUSED_AFTER_CUT:   # set aside (config.reject(hold=True)), by the cleanup worker
+            self._reject(pairing, hold=True)   # queued first: a cancel during the executor's hook can't skip it
+            await self._owner_changed()   # revoked: at once, whatever the cleanup on disk manages
             return None
         if outcome is Rotation.REFUSED:
-            forget_owner_of(pairing)
+            self._reject(pairing)   # queued first: a cancel during the executor's hook can't skip it
+            await self._owner_changed()   # revoked: at once, whatever the cleanup on disk manages
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         if outcome is Rotation.REPLACED:
@@ -615,8 +910,13 @@ class Service:
             await self._finish_rotation(result)
             raise
         finally:
+            stopping.add_done_callback(_retrieve)   # a failed wait is raised below, or has nothing left to say
             stopping.cancel()
         if not result.done():
+            if not self._stop.is_set():
+                # The stop's own wait failed (its Event is another event loop's): no stop to give the rotation up
+                # for. Raised, as any other wait on the stop raises it; the rotation saves its own pair.
+                stopping.result()
             if not await self._finish_rotation(result):
                 return None
         return result.result()

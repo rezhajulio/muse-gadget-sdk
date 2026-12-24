@@ -49,12 +49,18 @@ def api_proxy() -> str | None:
 
 def proxy_supported(proxy: str) -> bool:
     """True for an http:// proxy, the only kind every connection here can use."""
-    return urllib.parse.urlsplit(proxy).scheme.lower() == "http"
+    try:
+        return urllib.parse.urlsplit(proxy).scheme.lower() == "http"
+    except ValueError:
+        return False
 
 
 def proxy_display(proxy: str) -> str:
     """The proxy URL without any user name or password, safe to print."""
-    parts = urllib.parse.urlsplit(proxy)
+    try:
+        parts = urllib.parse.urlsplit(proxy)
+    except ValueError:
+        return "(invalid URL)"
     host = parts.hostname or ""
     if ":" in host:
         host = f"[{host}]"
@@ -67,8 +73,8 @@ def proxy_display(proxy: str) -> str:
 
 def _tunnel_opens(proxy: str, host: str, timeout: float) -> bool:
     """True if the proxy answers 2xx to an HTTP CONNECT for host:443."""
-    parts = urllib.parse.urlsplit(proxy)
     try:
+        parts = urllib.parse.urlsplit(proxy)
         port = parts.port
     except ValueError:
         return False

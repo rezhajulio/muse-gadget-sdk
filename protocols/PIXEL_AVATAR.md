@@ -3,6 +3,8 @@
 The renderer accepts data-only pixel avatar packs. It runs no avatar-specific code and infers no face rig.
 Version 1 stores one indexed image. Version 2 stores bounded frame sequences for named actions.
 Both versions use the existing owner and source binding, storage, and serial installation path.
+The Local Pixel Pack source uses the same pack formats and playback, with a
+pairing-bound key in the same header field.
 
 ## Shared limits and header
 
@@ -23,13 +25,19 @@ Each pack can use at most 65,536 bytes. Both versions use this 64-byte header:
 | 56 | payload_crc | u32 | CRC32 of all bytes after offset 64 |
 | 60 | header_crc | u32 | CRC32 of bytes 0..59 |
 
-The source key follows the existing v1 rules.
+The avatar-bound source key follows the existing v1 rules.
 With avatar sync, the key hashes the URL and strong ETag of the still copy that the device fetched.
 The key does not use the identity revision, so a rename keeps the pack.
 Without avatar sync, the key hashes `muse-pixel-face-v1`, its NUL terminator, and the stored JPEG bytes.
-The SDK installer reads the current key from the paired gadget before compilation or installation.
-It takes the key from `pixel.image`'s `source_key` or `pixel.assets` and never computes it.
-The key is never a credential.
+The avatar-bound SDK installer reads the current key from the paired gadget
+before compilation or installation. It takes the key from `source_key` in
+`pixel.image` or `pixel.assets` and never computes it.
+
+A local pack uses SHA-256 of `muse-pixel-local-owner-v1`, its NUL terminator,
+and a random 32-byte identifier created when pairing completes. The device
+stores the identifier in its pairing settings. It survives reboot and token
+refresh. A new pairing replaces it. The key is an opaque binding value, not a
+credential or proof of ownership.
 
 ## Version 1 payload
 
@@ -116,7 +124,7 @@ Each render strip uses the same pinned pack and pose for the full read.
 
 Opt-in `CONFIG_MUSE_PIXEL_AVATAR` requires avatar sync or the avatar face (`CONFIG_MUSE_AVATAR_FACE`), LVGL UI and PSRAM; default is off. Without avatar sync, the avatar face's stored picture is the pack's source and the Watch face's Pixel choice shows the pack. A new installed data pack does not require firmware rebuilding once the renderer is installed. The existing original still and H.264 source remain independent fallbacks. A pixel-appearance selection chooses the installed pack; generic runtime transforms must not imply real audio for text-only replies. No individual anatomy is inferred.
 
-USB maintenance commands are separate from the public API: expose only numeric diagnostics and opaque keys. Export the current canonical personal still with checksummed bounded RGB565 chunks, compile on the host, and install via a bounded serial begin/chunk/commit transaction. Validate exact generation/owner binding, CRCs and bounds before atomic publication; timeout/abort releases staging buffers. Pairing/VM changes make previous private data unavailable. Persist pack safely without formatting existing files data; preserve last valid data on interrupted updates. Cold boot must load a matching local pack independently of cloud connection, with bounded retries after temporary storage/allocation failures. HTTP 502 must not force the unrelated default character once a validated personal pixel pack is available.
+USB maintenance commands are separate from the public API: expose only numeric diagnostics and opaque keys. Avatar-bound packs use the current personal still and its generation key. Local packs use the current pairing key and do not read the image or contact a server. Both paths install through a bounded serial begin/chunk/commit transaction. Validate exact source/owner binding, CRCs and bounds before atomic publication; timeout/abort releases staging buffers. Pairing changes make previous private local data unavailable. Persist packs safely without formatting existing files data; preserve the last valid data on interrupted updates. Cold boot must load a matching local pack independently of cloud connection, with bounded retries after temporary storage/allocation failures. HTTP 502 must not force the unrelated default character once a validated personal pixel pack is available.
 
 ## Host conversion and installation
 
@@ -137,7 +145,7 @@ Ordered still images use a default duration of 100 ms.
 Reject decompression bombs and arbitrary URL fetches.
 Preserve identity and alpha; do not invent missing limbs or faces.
 
-From the SDK root, compile a pack for the current paired device:
+From the SDK root, compile an avatar-bound pack for the current paired device:
 
 ```sh
 python -m avatar_pixel compile-actions --source-key HEX --output avatar.mspix \
@@ -155,11 +163,29 @@ python tools/muse/pixel_avatar.py install --port PORT /private/avatar.mspix
 ```
 
 The installer accepts v1 and v2 packs.
-It checks the paired owner and current source key.
+It checks the paired owner and current avatar source key.
 Then it uses the existing `begin/chunk/commit` transaction.
 It keeps the previous pack if validation or storage fails.
 After firmware includes the v2 reader, the installer stores each new pack as data.
 Users do not need a firmware rebuild for new packs.
+
+For a Local Pixel Pack, compile local inputs without `--source-key`. Install it
+over USB with `--source local`:
+
+```sh
+python -m avatar_pixel compile-actions --output local.mspix \
+  --action idle=idle.gif --action listening=listening.gif
+python tools/muse/pixel_avatar.py install --port PORT --source local local.mspix
+```
+
+The paired gadget returns its opaque pairing key to the installer. The
+installer replaces the header source key, recalculates the header CRC, validates
+the bound pack, and uses `pixel.local.begin` with the same chunk and commit
+commands. The payload and payload CRC remain unchanged. This path keeps the
+existing ownership check and atomic cache replacement. Select `Local Pixel
+Pack` in Avatar settings, or use `pixel.source=local` with `pixel.on`. Use
+`pixel.source=avatar` to return to the existing avatar-bound source. A clear of
+the saved avatar removes the local pack too.
 
 When you omit `--source-key`, the root compiler creates a local content digest.
 That digest is not the gadget's source key.

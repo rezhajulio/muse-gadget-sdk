@@ -425,7 +425,7 @@ def test_an_unpair_or_a_new_pairing_removes_a_held_pairing(tmp_path, monkeypatch
         config.save_json(config.PAIRING_FILE, pairing)
         with config.owner_lock():
             config.begin_rotation(pairing)
-        assert config.hold_pairing(pairing)
+        assert config.reject(pairing, hold=True)
         assert config.held_pairing() is not None and config.load_json(config.PAIRING_FILE) is None
         replace()
         assert config.held_pairing() is None
@@ -436,7 +436,7 @@ def test_hold_leaves_a_pairing_made_meanwhile(state):
     old = {"access_token": "synthetic-a0", "refresh_token": "synthetic-r0", "node_id": "gadget-000001"}
     new = {"access_token": "synthetic-a9", "refresh_token": "synthetic-r9", "node_id": "gadget-000001"}
     config.save_json(config.PAIRING_FILE, new)
-    assert not config.hold_pairing(old)
+    assert config.reject(old, hold=True) is False
     assert config.load_json(config.PAIRING_FILE) == new and config.held_pairing() is None
 
 

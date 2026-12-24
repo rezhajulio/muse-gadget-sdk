@@ -52,6 +52,20 @@ plain `reterminal-e1002` profile is unchanged and stays connected all day.
   extends that. A button wake or a restart that is in the window, or reaches
   it, also waits for the window's image, unless that image is already up.
   The green double tap and 5 s hold are unchanged.
+- **Refresh (on in this profile).** With `CONFIG_HOMEHUB_DAILY_WAKE_REFRESH`, a tap of
+  the green button (or the press that woke the board) sends Muse
+  `CONFIG_HOMEHUB_DAILY_WAKE_REFRESH_PROMPT` through its chat (POST
+  `/chat/stream`, the request the picture test sends) once it's connected
+  (up to 10 min), then waits up to 10 min from that send for the image and
+  sleeps a minute after it's drawn, or when the
+  button's 5 min are up if that's later. Any image whose download began
+  after the request went out counts (it asks for today's image, which the
+  morning's own draw is too). One request per press, never sent twice: a
+  tap while Muse has it joins it; one refused or that couldn't be sent ends
+  the wait. The board sees only that Muse took the message, so if Muse then
+  fails to make the image, it waits out the 10 min; a tap after that asks
+  again. On one board Muse's `display.draw_file` came 10 s to 4.5 min after
+  the request.
 - **Never sleeps** while setup is incomplete, in SAFE mode, during an update
   or a new image's health check, a device-token refresh (a sleep could lose
   the rotated refresh token), a network scan, a download or a panel refresh,

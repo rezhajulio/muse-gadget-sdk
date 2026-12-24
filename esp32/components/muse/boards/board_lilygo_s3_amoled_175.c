@@ -155,8 +155,6 @@ static esp_err_t init(void)
     }
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "boot button");
-    /* BOOT is held at flashing time; don't count a held button as a press. */
-    s_boot.pressed = gpio_get_level(GPIO_NUM_0) == 0;
     return ESP_OK;
 }
 

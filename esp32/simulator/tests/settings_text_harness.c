@@ -76,6 +76,7 @@ void muse_ble_forget_all(void) { abort(); }
 void muse_chat_test(void) { abort(); }
 void muse_input_request_power_off(void) { abort(); }
 void muse_input_request_restart(void) { abort(); }
+bool muse_input_charged_hold(void) { return false; }
 void muse_link_reset_setup(void) { abort(); }
 bool muse_link_sdk_token_set(const char *s) { (void)s; abort(); }
 int muse_link_wifi_proxy_get(const char *s, network_proxy_config_t *p) { (void)s; (void)p; abort(); }
@@ -138,6 +139,7 @@ int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen)
 }
 bool muse_wifi_scanning(void) { SWEEP_ONLY(); return false; }
 void muse_state_set_asleep(bool v) { (void)v; abort(); }
+bool muse_state_sleep_unless_usb(void) { abort(); }
 void muse_ui_preview_brightness(int v) { if (!sliding && v >= 0) abort(); previewed = v; }   /* < 0: ends one */
 void muse_ui_show_face(void) { abort(); }
 bool muse_ui_text_size_applies(void) { return true; }
@@ -165,6 +167,11 @@ bool muse_settings_haptics(void) { return true; }
 void muse_settings_set_haptics(bool v) { (void)v; abort(); }
 muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { (void)mode; abort(); }
+/* Settings > Chat: the home shows Main; opening the page fails this focused test. */
+void muse_settings_chat_session(char *out, size_t n) { if (n) out[0] = '\0'; }
+void muse_settings_side_chat(char *out, size_t n) { if (n) out[0] = '\0'; }
+bool muse_settings_set_chat_session(const char *id) { (void)id; abort(); }
+bool muse_chat_new_side_chat(char *out, size_t n) { (void)out; (void)n; abort(); }
 bool muse_settings_sleep_when_charged(void) { SWEEP_ONLY(); return true; }
 void muse_settings_set_sleep_when_charged(bool v) { (void)v; abort(); }
 /* Display > Rotation, in RAM; rotation_save: what the store answers the next save. */

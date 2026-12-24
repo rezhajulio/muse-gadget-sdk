@@ -16,6 +16,7 @@
 
 #include "daily_wake_core.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // The local time `minute_of_day` on the day `day_offset` days after `now`'s
@@ -103,6 +104,24 @@ void dw_awake_begin(dw_awake_t *a, const dw_policy_t *p, dw_wake_t why, int64_t 
 
 void dw_awake_press(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms) {
     a->user_until_ms = max64(a->user_until_ms, now_ms + (int64_t)p->button_awake_s * 1000);
+}
+
+void dw_awake_refresh(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms) {
+    dw_awake_press(a, p, now_ms);
+    // Up while it waits to be sent: an image drawn meanwhile isn't its.
+    a->send_until_ms = now_ms + (int64_t)p->refresh_wait_s * 1000;
+}
+
+void dw_awake_refresh_sent(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms) {
+    // Muse takes a while to make the image. Its own time, not the window's
+    // wait: a clock set meanwhile works that out again (apply_clock()).
+    a->send_until_ms = 0;
+    a->refresh_until_ms = now_ms + (int64_t)p->refresh_wait_s * 1000;
+}
+
+void dw_awake_refresh_drawn(dw_awake_t *a, const dw_policy_t *p, int64_t drawn_ms) {
+    // A minute after it, however near the wait's end it came.
+    if (a->refresh_until_ms) a->refresh_until_ms = drawn_ms + (int64_t)p->after_draw_s * 1000;
 }
 
 void dw_awake_command(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms) {
@@ -267,7 +286,8 @@ void dw_awake_image_gone(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, ti
 }
 
 bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms) {
-    return now_ms >= a->user_until_ms && now_ms >= a->command_until_ms;
+    return now_ms >= a->user_until_ms && now_ms >= a->command_until_ms && now_ms >= a->send_until_ms
+           && now_ms >= a->refresh_until_ms;
 }
 
 time_t dw_schedule_clock(time_t server, time_t slept_with, int64_t since_s) {
@@ -295,4 +315,181 @@ int dw_draw_finish(dw_draw_t *d, bool refreshed, bool ok) {
     int shown = !refreshed || d->spoiled ? 0 : ok ? 1 : -1;
     d->pending = d->spoiled = false;
     return shown;
+}
+
+static void keep(char *out, size_t cap, const char *in, const char *extra) {
+    size_t k = 0;
+    for (const char *c = in ? in : ""; *c && k + 1 < cap; c++) {
+        if ((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')
+            || strchr(extra, *c)) {
+            out[k++] = *c;
+        }
+    }
+    out[k] = '\0';
+}
+
+// `in` as a JSON string's contents into `out`: `"` and `\` escaped, control
+// characters as \u00XX, the rest (UTF-8 too) as it is. False if it doesn't
+// fit: nothing is cut short.
+static bool json_str(char *out, size_t cap, const char *in) {
+    size_t k = 0;
+    for (const unsigned char *c = (const unsigned char *)in; *c; c++) {
+        char esc[7];
+        size_t n;
+        if (*c == '"' || *c == '\\') {
+            esc[0] = '\\';
+            esc[1] = (char)*c;
+            n = 2;
+        } else if (*c < 0x20) {
+            n = (size_t)snprintf(esc, sizeof(esc), "\\u%04x", *c);
+        } else {
+            esc[0] = (char)*c;
+            n = 1;
+        }
+        if (k + n + 1 > cap) return false;
+        memcpy(out + k, esc, n);
+        k += n;
+    }
+    out[k] = '\0';
+    return true;
+}
+
+size_t dw_refresh_body(char *out, size_t cap, const char *prompt, const char *gadget_name, const char *node_id) {
+    // The node id as it's stored, escaped, never rewritten: a request that
+    // named another node would be worse than none.
+    char name[48], node[DW_NODE_ID_MAX * 6 + 1], text[DW_REFRESH_PROMPT_MAX * 2 + 1];
+    keep(name, sizeof(name), gadget_name, "-_ ");
+    if (!node_id || !node_id[0] || strlen(node_id) > DW_NODE_ID_MAX) return 0;
+    if (!json_str(node, sizeof(node), node_id)) return 0;
+    // The prompt is the owner's own (Kconfig), in any language: its UTF-8
+    // goes as it is, `"` and `\` escaped, control characters left out. One
+    // too long isn't cut to a partial instruction: no request.
+    size_t k = 0, bytes = 0;
+    for (const unsigned char *c = (const unsigned char *)(prompt ? prompt : ""); *c; c++) {
+        if (++bytes > DW_REFRESH_PROMPT_MAX) return 0;
+        if (*c < 0x20 || *c == 0x7f) continue;
+        if (*c == '"' || *c == '\\') text[k++] = '\\';
+        text[k++] = (char)*c;
+    }
+    text[k] = '\0';
+    int n = snprintf(out, cap, "{\"node_id\":\"%s\",\"message\":\"%s (gadget: %s)\",\"output_modality\":\"text\"}",
+                     node, text, name[0] ? name : "this one");
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+void dw_awake_refresh_dropped(dw_awake_t *a) {
+    a->send_until_ms = 0;
+    a->refresh_until_ms = 0;
+}
+
+dw_refresh_answer_t dw_refresh_answer(int status) {
+    // Refused (4xx), or it waited for a BLE session that never came: no
+    // image is coming. Anything else Muse took, or may have (a 5xx or a
+    // break after it went out): wait for the image, never ask twice.
+    if ((status >= 400 && status < 500) || status == DW_REQ_NO_SESSION) return DW_REFRESH_GIVE_UP;
+    return DW_REFRESH_TAKEN;
+}
+
+void dw_refresh_init(dw_refresh_t *r, const dw_policy_t *p, bool woke_by_press, int64_t now_ms) {
+    memset(r, 0, sizeof(*r));
+    r->woke_by_press = woke_by_press;
+    if (woke_by_press) {
+        r->press = 1;
+        r->pending = true;
+        r->expires_ms = now_ms + (int64_t)p->refresh_wait_s * 1000;
+    }
+}
+
+// Muse has the latest press's request, and its image hasn't come yet.
+static bool asked(const dw_refresh_t *r, int64_t now_ms) {
+    return r->press && !r->done && (r->sending || r->sent) && now_ms < r->expires_ms;
+}
+
+dw_tap_t dw_refresh_tap(dw_refresh_t *r, const dw_policy_t *p, bool held_at_start, int64_t now_ms) {
+    if (held_at_start && r->woke_by_press) return DW_TAP_WAKE_PRESS;
+    if (asked(r, now_ms)) return DW_TAP_ASKED;
+    int64_t until = now_ms + (int64_t)p->refresh_wait_s * 1000;
+    if (r->pending && !r->done) {
+        r->expires_ms = until;   // not sent yet (offline): one request still, its wait renewed
+        return DW_TAP_NEW;
+    }
+    r->press++;
+    r->pending = true;
+    r->sending = r->sent = r->done = false;
+    r->expires_ms = until;
+    return DW_TAP_NEW;
+}
+
+uint32_t dw_refresh_claim(dw_refresh_t *r, int64_t now_ms) {
+    if (!r->pending) return 0;
+    r->pending = false;
+    if (now_ms >= r->expires_ms) {   // never sent in its wait: not sent later
+        r->done = true;
+        return 0;
+    }
+    r->sending = true;
+    return r->press;
+}
+
+dw_sent_t dw_refresh_sent(dw_refresh_t *r, const dw_policy_t *p, uint32_t press, dw_send_t result, int64_t now_ms,
+                          uint64_t order) {
+    if (press != r->press) return DW_SENT_NONE;
+    r->sending = false;
+    if (result == DW_SEND_LATER) {
+        r->pending = true;   // no session yet: tried again next pass, until its wait runs out
+        return DW_SENT_NONE;
+    }
+    if (result != DW_SEND_QUEUED) {
+        r->done = true;   // couldn't go: a press asks again
+        return DW_SENT_GIVE_UP;
+    }
+    r->sent = true;
+    r->sent_order = order;
+    r->expires_ms = now_ms + (int64_t)p->refresh_wait_s * 1000;
+    return DW_SENT_FIRST;
+}
+
+dw_refresh_answer_t dw_refresh_on_answer(dw_refresh_t *r, uint32_t press, int status) {
+    if (press != r->press || r->done) return DW_REFRESH_STALE;
+    dw_refresh_answer_t a = dw_refresh_answer(status);
+    if (a == DW_REFRESH_GIVE_UP) r->done = true;
+    return a;
+}
+
+bool dw_refresh_drawn(dw_refresh_t *r, uint64_t began_order) {
+    if (!r->sent || r->done || began_order <= r->sent_order) return false;   // not this request's image
+    r->done = true;
+    return true;
+}
+
+uint32_t dw_chat_start(dw_chat_t *c, uint32_t press) {
+    c->gen++;
+    c->press = press;
+    c->status = 0;
+    c->open = true;
+    return c->gen;
+}
+
+void dw_chat_event(dw_chat_t *c, uint32_t gen, int status, bool end) {
+    if (gen != c->gen) return;                      // an earlier request's
+    if (status >= 100 && status < 200) status = 0;  // informational: the final status comes after
+    if (status && gen != c->answered_gen) {
+        c->status = status;
+        c->answered_gen = gen;
+    }
+    if (end || status < 0) c->open = false;
+}
+
+void dw_chat_closed(dw_chat_t *c, uint32_t gen) {
+    if (gen != c->gen) return;
+    c->gen++;   // anything late from it is ignored
+    c->open = false;
+}
+
+bool dw_chat_answer(dw_chat_t *c, uint32_t *press, int *status) {
+    if (c->answered_gen != c->gen || !c->status) return false;
+    *press = c->press;
+    *status = c->status;
+    c->status = 0;
+    return true;
 }

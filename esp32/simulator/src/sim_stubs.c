@@ -46,6 +46,7 @@
 #include "muse_avatar.h"
 #include "network_proxy.h"
 #include "muse_settings.h"
+#include "muse_chat_priv.h"   /* muse_chat_new_side_chat (Settings > Chat) */
 #include "muse_subs.h"
 #include "muse_touch.h"
 #include "muse_voice.h"
@@ -144,6 +145,26 @@ unsigned sim_stubs_settings_writes;
 bool muse_settings_developer(void) { return s.developer; }
 void muse_settings_set_developer(bool on) { s.developer = on; sim_stubs_settings_writes++; printf("@developer %s\n", on ? "on" : "off"); }
 muse_talk_mode_t muse_settings_talk_mode(void) { return s.talk; }
+/* Settings > Chat, in RAM; nothing connects in the simulator. */
+static char s_chat_sid[MUSE_CHAT_SESSION_MAX + 1], s_side_sid[MUSE_CHAT_SESSION_MAX + 1];
+void muse_settings_chat_session(char *out, size_t n) { snprintf(out, n, "%s", s_chat_sid); }
+void muse_settings_side_chat(char *out, size_t n) { snprintf(out, n, "%s", s_side_sid); }
+bool muse_settings_set_chat_session(const char *id)
+{
+    if (!id || strlen(id) > MUSE_CHAT_SESSION_MAX) return false;
+    snprintf(s_chat_sid, sizeof(s_chat_sid), "%s", id);
+    if (id[0]) snprintf(s_side_sid, sizeof(s_side_sid), "%s", id);
+    return true;
+}
+bool muse_chat_new_side_chat(char *out, size_t n)
+{
+    static unsigned k;
+    char id[MUSE_CHAT_SESSION_MAX + 1];
+    snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012x", ++k);
+    if (!muse_settings_set_chat_session(id)) return false;
+    if (out && n) snprintf(out, n, "%s", id);
+    return true;
+}
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { s.talk = mode; sim_stubs_settings_writes++; }
 void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) { strcpy(out, "hatch.metaaivm.com"); }
 void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }

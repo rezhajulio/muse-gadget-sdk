@@ -123,7 +123,6 @@ static esp_err_t init(void)
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&cfg, &s_i2c), TAG, "I2C bus");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
     return ESP_OK;
 }
 

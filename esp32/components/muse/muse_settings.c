@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
@@ -61,12 +62,18 @@ static struct {
     char host[MUSE_HOST_MAX + 1];
     char vm[MUSE_VM_MAX + 1];
     char token[MUSE_TOKEN_MAX + 1];
+    char chat_sid[MUSE_CHAT_SESSION_MAX + 1];   /* the side chat turns go to; "": the main chat */
+    char side_sid[MUSE_CHAT_SESSION_MAX + 1];   /* the last side chat, to switch back to */
 } s = {
     .volume = CONFIG_MUSE_DEFAULT_VOLUME,
     .speaker_on = true,
     .mic_gain = MUSE_MIC_GAIN_TUNED,
     .brightness = 100,
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+    .sleep_s = 300,   /* 5 min on battery; USB keeps its screen on (muse_board_t.screen_on_external_power) */
+#else
     .sleep_s = 120,   /* desk and dev boards: 2 min */
+#endif
     .sleep_charged = true,
     .talk = MUSE_TALK_BUTTON,   /* "Button only" by default; boards without the choice ignore it */
     .haptics = true,
@@ -185,6 +192,39 @@ static void load_text_size(void)
     }
 }
 
+static void chat_set_ram(const char *id);
+/* A session id as the Linux client takes one: letters, digits and dashes, at most MUSE_CHAT_SESSION_MAX. It goes into
+ * request bodies as it is (muse_chat_session.cpp), so one read from flash is checked too. */
+static bool session_id_ok(const char *id)
+{
+    size_t n = strnlen(id, MUSE_CHAT_SESSION_MAX + 1);
+    if (n > MUSE_CHAT_SESSION_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        char c = id[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Settings > Chat's choice as stored; an id that isn't one is the main chat (or no side chat to switch back to). */
+static void load_chat(void)
+{
+    char id[MUSE_CHAT_SESSION_MAX + 1] = "";
+    load_str("side_sid", id, sizeof(id));
+    if (session_id_ok(id)) {
+        strlcpy(s.side_sid, id, sizeof(s.side_sid));
+    }
+    id[0] = '\0';
+    load_str("chat_sid", id, sizeof(id));
+    if (session_id_ok(id)) {
+        chat_set_ram(id);
+    }
+}
+
 esp_err_t muse_settings_init(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -247,6 +287,7 @@ esp_err_t muse_settings_init(void)
         s.sleep_charged = b != 0;
     }
     load_u8("talk", &s.talk);
+    load_chat();
     load_u8("rotation", &s.rotation);
     s.rotation &= 3;
     if (s.talk > MUSE_TALK_BUTTON) {
@@ -424,6 +465,101 @@ void muse_settings_set_talk_mode(muse_talk_mode_t mode)
     s.talk = mode <= MUSE_TALK_BUTTON ? mode : MUSE_TALK_BUTTON;
     save_u8("talk", s.talk);
     notify(MUSE_SETTING_TALK);
+}
+
+void muse_settings_chat_session(char *out, size_t n)
+{
+    if (s_lock) {
+        LOCKED(strlcpy(out, s.chat_sid, n));
+    } else {
+        strlcpy(out, s.chat_sid, n);
+    }
+}
+
+void muse_settings_side_chat(char *out, size_t n)
+{
+    if (s_lock) {
+        LOCKED(strlcpy(out, s.side_sid, n));
+    } else {
+        strlcpy(out, s.side_sid, n);
+    }
+}
+
+/* Settings > Chat's choice in RAM: "" the main chat; a side chat is also the one to switch back to. */
+static void chat_set_ram(const char *id)
+{
+    strlcpy(s.chat_sid, id, sizeof(s.chat_sid));
+    if (id[0]) {
+        strlcpy(s.side_sid, id, sizeof(s.side_sid));
+    }
+}
+
+/* Stores Settings > Chat's choice as RAM holds it, under s_lock: what a restart chooses. */
+static void chat_store(void)
+{
+    esp_err_t err = nvs_set_str(s_nvs, "chat_sid", s.chat_sid);
+    if ((err == ESP_OK || err == ESP_ERR_NVS_REMOVE_FAILED) && s.side_sid[0]) {
+        err = nvs_set_str(s_nvs, "side_sid", s.side_sid);
+    }
+    if (err == ESP_OK || err == ESP_ERR_NVS_REMOVE_FAILED) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "chat not saved (a restart goes back to the last one saved): %s", esp_err_to_name(err));
+    }
+}
+
+bool muse_settings_set_chat_session(const char *id)
+{
+    if (!id || !session_id_ok(id)) {
+        return false;
+    }
+    if (!s_lock) {
+        chat_set_ram(id);   /* no store opened (muse_settings_init failed): this boot only */
+        return true;
+    }
+    LOCKED({
+        chat_set_ram(id);
+        chat_store();
+    });
+    return true;
+}
+
+/* muse_settings_replace_chat_session()'s store: a task with an internal stack, since the session's is in PSRAM,
+ * where a flash write asserts on boards that turn the cache off for one (no code in PSRAM, no flash auto-suspend:
+ * the Core2, the S3 LCD 1.28). It stores what RAM holds when it runs, under the lock the UI's own choice is stored
+ * under, so the last choice is the one kept. */
+static bool s_chat_storing;   /* under s_lock: a store task is started and hasn't stored yet */
+
+static void chat_store_task(void *arg)
+{
+    (void)arg;
+    LOCKED({
+        chat_store();
+        s_chat_storing = false;
+    });
+    vTaskDelete(NULL);
+}
+
+bool muse_settings_replace_chat_session(const char *was, const char *id)
+{
+    if (!was || !id || !id[0] || !session_id_ok(id) || !s_lock) {
+        return false;
+    }
+    bool replaced = false, start = false;
+    LOCKED({
+        if (!strcmp(s.chat_sid, was)) {
+            chat_set_ram(id);
+            replaced = true;
+            start = !s_chat_storing;
+            s_chat_storing = true;
+        }
+    });
+    if (start && xTaskCreate(chat_store_task, "muse_chat_save", 4096, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "chat %s not saved (no task): this boot only", id);
+        LOCKED(s_chat_storing = false);
+    }
+    return replaced;
 }
 
 void muse_settings_set_haptics(bool on)
@@ -868,9 +1004,9 @@ void muse_settings_set_photo_notes(bool on)
 }
 #endif
 
-/* An owner change: the live server, VM and token Muse talks to go now, so its session with the last owner's VM ends
- * (MUSE_SETTING_SERVER) before a new owner's setup completes. Their records went with the rest (main/owner_data.c);
- * everything else this file holds goes at the restart that follows. */
+/* An owner change: the live server, VM, token and side chats Muse talks to go now, so its session with the last
+ * owner's VM ends (MUSE_SETTING_SERVER) before a new owner's setup completes. Their records went with the rest
+ * (main/owner_data.c); everything else this file holds goes at the restart that follows. */
 void muse_settings_forget_owner(void)
 {
     if (s_lock) {
@@ -878,6 +1014,7 @@ void muse_settings_forget_owner(void)
             strlcpy(s.host, DEFAULT_HOST, sizeof(s.host));
             s.vm[0] = '\0';
             memset(s.token, 0, sizeof(s.token));
+            s.chat_sid[0] = s.side_sid[0] = '\0';   /* the last owner's side chats: turns go to the main chat */
         });
     }
     s.developer = false;

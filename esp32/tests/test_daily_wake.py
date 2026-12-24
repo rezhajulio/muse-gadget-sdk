@@ -49,6 +49,105 @@ class DailyWakeCore(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "ok")
 
 
+BUTTON_WAKE_HARNESS = r"""
+#include <assert.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "fakes.h"
+#include "stack_monitor.h"
+static int64_t clock_us, end_us, press_from_us, press_to_us;
+static int failed_reads;   /* the button's first reads fail (a reader that isn't ready) */
+static jmp_buf done;
+int64_t esp_timer_get_time(void) { return clock_us; }
+uint32_t link_pairing_confirm_seq(void) { return 0; }
+int gpio_get_level(int gpio) { (void)gpio; return 1; }
+static bool reader(bool *pressed) {
+    if (failed_reads > 0) {
+        failed_reads--;
+        return false;
+    }
+    *pressed = clock_us >= press_from_us && clock_us < press_to_us;
+    return true;
+}
+uint32_t ulTaskNotifyTake(int clear, int ticks) {
+    (void)clear;
+    clock_us += (int64_t)ticks * 1000;
+    if (clock_us >= end_us) longjmp(done, 1);
+    return 0;
+}
+void link_pairing_set_arm_hook(bool (*hook)(void)) { (void)hook; }
+void link_pairing_button_read(uint32_t seq) { (void)seq; }
+void stack_monitor_poll(stack_monitor_t *s) { (void)s; }
+#include "button.c"
+static int shorts;
+static bool held[4];
+static void on_short(void) { held[shorts++] = button_press_held_at_start(); }
+static void on_other(void) { assert(0); }
+int main(int argc, char **argv) {
+    static int lock;
+    s_task = &lock; s_read_lock = &lock;   /* button_init's */
+    s_short_press_cb = on_short; s_double_press_cb = on_other; s_long_press_cb = on_other;
+    button_set_reader(reader);
+    end_us = 2000 * 1000;
+    if (argc > 1 && !strcmp(argv[1], "held")) {
+        /* The waking press, still down at the first read that works (two failed first): its tap is held at start,
+         */
+        failed_reads = 2;
+        press_from_us = 0; press_to_us = 300 * 1000;
+        if (!setjmp(done)) button_task(NULL);
+        assert(shorts == 1 && held[0]);
+    } else {
+        /* Up at the first read, then a tap: not held at start. */
+        clock_us = 1000;
+        press_from_us = 500 * 1000; press_to_us = 700 * 1000;
+        if (!setjmp(done)) button_task(NULL);
+        assert(shorts == 1 && !held[0]);
+    }
+    puts("ok");
+    return 0;
+}
+"""
+
+
+class ButtonWakePress(unittest.TestCase):
+    """button.c's report of the press held at its first read (the press that
+    woke a daily-wake board), from real button samples."""
+
+    def run_case(self, case: str) -> None:
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_pairing_fresh_press import BUTTON_FAKES  # the pairing tests' button fakes
+        with tempfile.TemporaryDirectory(prefix="dwake-button-") as name:
+            out = Path(name)
+            inc = out / "inc"
+            for header in ("driver/gpio.h", "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h",
+                           "esp_log.h", "esp_timer.h", "muse_bootguard.h", "muse_local_press.h", "sdkconfig.h"):
+                path = inc / header
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('#include "fakes.h"\n')
+            (inc / "fakes.h").write_text(BUTTON_FAKES)
+            (inc / "cJSON.h").write_text("typedef struct cJSON cJSON;\n")
+            (out / "harness.c").write_text(BUTTON_WAKE_HARNESS)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            exe = out / "button"
+            r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function",
+                                *sanitizer_flags(), "-g", "-I", str(inc), "-I", str(MAIN), str(out / "harness.c"),
+                                "-o", str(exe)],
+                               text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(exe), case], text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.strip(), "ok")
+
+    def test_the_waking_press_after_failed_reads_is_held_at_start(self) -> None:
+        self.run_case("held")
+
+    def test_a_tap_after_the_first_read_is_not(self) -> None:
+        self.run_case("tap")
+
+
 class DailyWakeWiring(unittest.TestCase):
     """The firmware calls the module where the decisions need it."""
 
@@ -149,6 +248,37 @@ class DailyWakeWiring(unittest.TestCase):
                 depth -= 1
             elif re.search(r"\b(s_kept_panel|s_shown_for_wake|s_draw)\b", line):
                 self.assertTrue(depth, line)
+        # The optional refresh: the setup button's tap (with whether it was the
+        # press held at the button task's start, the one that woke the board).
+        self.assertIn("daily_wake_refresh_press(button_press_held_at_start())",
+                      self.body(app, "static void on_button_short_press(void)"))
+        self.assertIn("dw_tap_t tap = dw_refresh_tap(&s_refresh, &s_policy, held_at_start, now_ms());",
+                      self.body(dw, "void daily_wake_refresh_press(bool held_at_start)"))
+        # Each pass (dw_refresh_t and dw_chat_t, host-tested): Muse's answer,
+        # then one request open at a time, claimed before its send, its place
+        # among download starts taken before it goes.
+        self.assertIn("refresh_poll(now);", self.body(dw, "static void daily_wake_task(void *arg)"))
+        poll = self.body(dw, "static void refresh_poll(int64_t now)")
+        self.assertLess(poll.index("dw_chat_answer(&s_chat, &press, &status)"), poll.index("if (open) return;"))
+        self.assertLess(poll.index("if (open) return;"), poll.index("dw_refresh_claim("))
+        self.assertLess(poll.index("uint64_t order = press ? ++s_order : 0;"), poll.index("send_refresh(press)"))
+        self.assertLess(poll.index("send_refresh(press)"), poll.index("dw_refresh_sent("))
+        self.assertIn("dw_awake_refresh_dropped(&s_awake);", poll)
+        chat = self.body(dw, "static void on_chat(void *ctx, int status, const uint8_t *data, size_t len, bool end)")
+        self.assertIn("dw_chat_event(&s_chat, (uint32_t)(uintptr_t)ctx, status, end);", chat)
+        # A request that couldn't be sent is cancelled and closed (its callback
+        # may not come); nothing waits for the session's queue on this task.
+        send = self.body(dw, "static dw_send_t send_refresh(uint32_t press)")
+        self.assertIn("if (!id || !noise_ctrl_req_send(id, body, len, true, 0)) {", send)
+        self.assertIn("dw_chat_closed(&s_chat, gen);", send)
+        # The refresh's image is one whose download began after the send.
+        self.assertIn("if (dw_refresh_drawn(&s_refresh, s_draw_began_order)) dw_awake_refresh_drawn(&s_awake, &s_policy, now_ms());",
+                      self.body(dw, "void daily_wake_drawn(void)"))
+        self.assertLess(fetch.index("daily_wake_draw_begin();"), fetch.index("led_status_draw_done()"))
+        # button.c marks a press down at its task's first read that worked.
+        button = (MAIN / "button.c").read_text()
+        self.assertIn("at_start = this_first;", button)
+        self.assertIn("s_press_at_start = at_start;", button)
         cmake = (MAIN / "CMakeLists.txt").read_text()
         self.assertIn('"daily_wake.c"', cmake)
         self.assertIn('"daily_wake_core.c"', cmake)

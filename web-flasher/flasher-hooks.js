@@ -66,12 +66,13 @@ const MB = 1024 * 1024;
 // A manifest's min_flash_bytes if it is one (a positive whole number), else null.
 export const flashMinimum = (bytes) => (Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null);
 // What the check finds with no minimum to check against.
+const NO_VERIFICATION = Object.freeze({ noVerification: true });
 const NO_MINIMUM = Object.freeze({ noMinimum: true });
 
 // getSelection() returns { usb: ["vid:pid", ...] or null, minFlashBytes (the
 // page's manifest's, or null before it is in), erase }; erase false: the board
 // is never erased.
-export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrite, dialog = {}, log = () => {} }) {
+export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrite, beforeChange, dialog = {}, log = () => {} }) {
   let installing = null;   // the dialog that started the last install
   patchInstallDialog(dialog, log, () => getSelection().erase !== false, (d) => (installing = d));
 
@@ -99,6 +100,13 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         const minimum = flashMinimum(installing?._manifest ? installing._manifest.min_flash_bytes
           : getSelection().minFlashBytes);
         if (!minimum) return NO_MINIMUM;
+        // An older cached manifest can have the size guard but no checksums.
+        // Reject it before a requested erase, while the old image still boots.
+        const builds = installing?._manifest?.builds;
+        if (builds && (builds.length !== 1 || !Array.isArray(builds[0]?.parts) ||
+            !builds[0].parts.length || typeof value.flashMd5sum !== "function" ||
+            builds[0].parts.some((p) => !Number.isSafeInteger(p?.bytes) || p.bytes <= 0 ||
+              !/^[0-9a-f]{32}$/.test(p.flash_md5)))) return NO_VERIFICATION;
         if (checked?.minimum === minimum) return checked.problem;
         const id = await value.readFlashId();
         const size = value.flashSizeBytes(value.DETECTED_FLASH_SIZES[(id >> 16) & 0xff] ?? "");
@@ -109,9 +117,13 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
           while (needed < minimum) needed *= 2;
           problem = { needed: needed / MB, size: size / MB };
         }
-        checked = { minimum, problem };
+        checked = { minimum, problem, size };
         return problem;
       };
+      // One backup per loader, before the first destructive operation.
+      // Keep a rejection latched for the write that follows a skipped erase.
+      let prepared;
+      const prepare = () => prepared ??= Promise.resolve().then(() => beforeChange?.(value, checked.size, installing));
       const eraseFlash = value.eraseFlash.bind(value);
       value.eraseFlash = async (...args) => {
         if (getSelection().erase === false) {
@@ -130,17 +142,40 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
           eraseSkipped = true;
           return;
         }
+        try { await prepare(); } catch { return; }   // writeFlash surfaces the same failure
         onErase?.();
         return eraseFlash(...args);
       };
       const writeFlash = value.writeFlash.bind(value);
       value.writeFlash = async (options) => {
         const problem = await checkFlash();
+        if (problem === NO_VERIFICATION) throw new LocalizedError("flash.invalidParts");
         if (problem === NO_MINIMUM) throw new LocalizedError("flash.noMinimum");
         if (problem) throw new LocalizedError("flash.tooSmall", problem);
+        // Use the install dialog's manifest, even if the page has refreshed.
+        // Generated manifests have one build. ESP Web Tools uses "keep" for
+        // all flash parameters, so the original bytes are the expected ones.
+        const files = options.fileArray ?? [];
+        const parts = installing?._manifest?.builds?.[0]?.parts;
+        if (files.length && (parts?.length !== files.length || typeof value.flashMd5sum !== "function" ||
+            files.some(({ address, data }, i) => parts[i]?.offset !== address ||
+              !data.length || parts[i].bytes !== data.length || !/^[0-9a-f]{32}$/.test(parts[i].flash_md5)))) {
+          throw new LocalizedError("flash.invalidParts");
+        }
         if (eraseSkipped) throw new LocalizedError("flash.notErased");
+        await prepare();
         onWrite?.();
         await writeFlash(options);
+        for (let i = 0; i < files.length; i++) {
+          const part = parts[i];
+          let checksum;
+          try {
+            checksum = await value.flashMd5sum(part.offset, part.bytes);
+          } catch {
+            throw new LocalizedError("flash.readbackFailed");
+          }
+          if (checksum !== part.flash_md5) throw new LocalizedError("flash.checksumMismatch");
+        }
         onInstalled?.(lastPort);
       };
     },

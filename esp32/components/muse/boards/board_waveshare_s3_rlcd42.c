@@ -297,7 +297,6 @@ static void display_unlock(void)
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "BOOT button");
-    s_boot.pressed = gpio_get_level(GPIO_NUM_0) == 0;
     const i2c_master_bus_config_t bus = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = 13,

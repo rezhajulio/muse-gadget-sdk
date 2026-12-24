@@ -59,8 +59,8 @@ python3 tests/test_wifi_portal.py
 ```
 
 The host tests use a C compiler and Node.js. They cover the embedded page,
-DNS and fragmented HTTP on loopback, confirmation and expiry, which taps
-approve a network, a 12-second join with display sleep set to 10 seconds,
+DNS, fragmented HTTP and refused requests on loopback, confirmation and expiry,
+which taps approve a network, a 12-second join with display sleep set to 10 seconds,
 and keeping the joined network after an earlier failed join. For a device check,
 leave the QR code untouched for over 30 seconds, send a network and check
 that the gadget waits for approval. Confirm it and check the result.

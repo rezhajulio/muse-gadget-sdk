@@ -85,6 +85,7 @@ class Dictation(unittest.TestCase):
 #include "cJSON.h"
 #include "minimp3.h"
 #include "muse_chat_priv.h"
+#define MUSE_CHAT_SESSION_MAX 36   /* muse_settings.h: a turn names its chat */
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 ''' + constants + cmds + types + kinds + stream + r'''

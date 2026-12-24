@@ -27,6 +27,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import io
+import json
 import os
 import pty
 import pwd
@@ -47,7 +48,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
-from musegadget import tls
+from musegadget import config, tls
 
 INSTALL_SH = Path(__file__).resolve().parents[1] / "install.sh"
 TARGET = "x86_64-unknown-linux-gnu"
@@ -396,7 +397,8 @@ install -o {OTHER_UID} -m 0644 /dev/null /opt/musegadget/venv/planted.pth
 
 
 def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
-    """A saved pairing the service won't use (no node id, unreadable) is paired again with --force; a good one is
+    """A saved record the service won't use (no node id) is paired again with --force, content that isn't one as new;
+    a good one is
     kept, and a check that fails leaves the pairing to the service rather than replacing it."""
     venv = tmp_path / "venv" / "bin"
     venv.mkdir(parents=True)
@@ -408,19 +410,130 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
     script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
               'NO_PAIR=1; pair')
 
-    def pair(text: str) -> str:
-        (state / "pairing.json").write_text(text)
+    def pair_bytes(content: bytes) -> str:
+        (state / "pairing.json").write_bytes(content)
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         return result.stdout + result.stderr
 
+    def pair(text: str) -> str:
+        return pair_bytes(text.encode())
+
     tokens = '"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1'
     assert "Already paired" in pair('{' + tokens + ', "node_id": "gadget-abcdef"}')
     assert "musegadget pair --force" in pair('{' + tokens + '}')   # made before pairings named their node id
-    assert "musegadget pair --force" in pair('{')
+    for text in ('{', '[]', '\udcff'):   # not a record: paired as new, never forced
+        output = pair(text) if text != '\udcff' else pair_bytes(b'\xff')
+        assert "Skipping pairing" in output and "--force" not in output
+    (state / ".musegadget-state").touch()   # a state directory of the package's ...
+    good = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    (state / "rejected.json").write_text(json.dumps({"pairing": config.pairing_fingerprint(good)}))
+    output = pair(json.dumps(good))   # ... where the Muse removed this one: paired as new, never forced
+    assert "Skipping pairing" in output and "--force" not in output
+    # The service removes the rejected pairing between the installer's look and its read: paired as new.
+    python.write_text(f'#!/bin/sh\nrm -f "{state / "pairing.json"}"\nexec "{sys.executable}" "$@"\n')
+    output = pair(json.dumps(good))
+    assert "Skipping pairing" in output and "--force" not in output
     python.write_text('#!/bin/sh\nexit 1\n')   # the check itself fails
     output = pair('{' + tokens + '}')
     assert "couldn't check the saved pairing" in output and "--force" not in output
+
+
+def test_a_pairing_the_muse_removed_is_paired_again_without_force(tmp_path):
+    # A pairing saved between the installer's look and its pair is then kept:
+    # plain `pair` leaves a valid one alone (test_pair.py).
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (venv / "python").chmod(0o755)
+    calls = tmp_path / "calls"
+    (venv / "musegadget").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    (venv / "musegadget").chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / ".musegadget-state").touch()
+    good = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    (state / "pairing.json").write_text(json.dumps(good))
+    (state / "rejected.json").write_text(json.dumps({"pairing": config.pairing_fingerprint(good)}))
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
+              'NO_PAIR=0; pair')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().split() == ["pair"]
+
+
+def test_content_that_isn_t_a_pairing_is_paired_again_without_force(tmp_path):
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (venv / "python").chmod(0o755)
+    calls = tmp_path / "calls"
+    (venv / "musegadget").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    (venv / "musegadget").chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "pairing.json").write_text("[]")
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
+              'NO_PAIR=0; pair')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().split() == ["pair"]
+
+
+def _older_package_venv(tmp_path):
+    """A venv whose musegadget is from before config.pairing_state()."""
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f"""#!{sys.executable}
+import sys, types
+from musegadget import config as current
+older = types.ModuleType("musegadget.config")
+older.pairing_problem = current.pairing_problem
+import musegadget
+musegadget.config = older
+sys.modules["musegadget.config"] = older
+args = sys.argv[1:]
+code = args[args.index("-c") + 1]
+sys.argv = ["-c", *args[args.index("-c") + 2:]]
+exec(compile(code, "<installer>", "exec"), {{"__name__": "__main__"}})
+""")
+    (venv / "python").chmod(0o755)
+    return venv
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_an_older_package_is_refused_before_anything_is_replaced(tmp_path, marked):
+    # One from before config.pairing_state(), with or without a removal mark
+    # saved: the installed venv and the service are left as they are.
+    older = _older_package_venv(tmp_path) / "python"
+    venv = tmp_path / "installed"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "current").write_text("the installed package")
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, '
+                                        '"node_id": "gadget-abcdef"}')
+    if marked:
+        (state / "rejected.json").write_text('{"pairing": "' + "0" * 64 + '"}')
+    calls = tmp_path / "calls"
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+PREFIX="{tmp_path}" VENV="{venv}" STATE_DIR="{state}" SOURCE=older.whl SYSTEM_PYTHON="{sys.executable}"
+run_uv() {{ if [ "$1" = venv ]; then mkdir -p "${{@: -1}}/bin" && cp "{older}" "${{@: -1}}/bin/python"; fi; }}
+data_dir() {{ echo "{tmp_path}"; }}
+systemd_running() {{ true; }}
+systemctl() {{ echo "systemctl $*" >>"{calls}"; }}
+rc-service() {{ echo "rc-service $*" >>"{calls}"; }}
+dinitctl() {{ echo "dinitctl $*" >>"{calls}"; }}
+install_musegadget
+echo "carried on"
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert "use the installer that came with that package" in result.stderr
+    assert (venv / "bin" / "current").read_text() == "the installed package" and not calls.exists()
+    assert not list(tmp_path.glob(".venv.*"))
 
 
 @pytest.mark.parametrize("entries,no_pair,at_pair", [
@@ -703,6 +816,30 @@ cat /mnt/main.conf
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ExchangeMTU = 256" in result.stdout
     assert ran(result, "cwd-import") == []
+
+
+@pytest.mark.parametrize("args,expected", [
+    ("--purge", None),
+    ("--uninstall", "uninstall 0"),
+    ("--uninstall --purge", "uninstall 1"),
+    ("--purge --uninstall", "uninstall 1"),
+])
+def test_purge_requires_uninstall(args, expected):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 0; }}
+resolve_source() {{ echo install; exit 0; }}
+uninstall() {{ echo "uninstall $PURGE"; }}
+main {args}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    if expected is None:
+        assert result.returncode != 0
+        assert "--purge requires --uninstall" in result.stderr
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected
 
 
 def test_main_never_runs_uv_first():
@@ -2096,6 +2233,37 @@ def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
     assert "rc-service" not in out
 
 
+@pytest.mark.parametrize("original", ["[GATT]\nExchangeMTU = 517\n", "", None])
+def test_bluez_keeps_the_first_main_conf_backup(tmp_path, original):
+    conf = tmp_path / "main.conf"
+    backup = tmp_path / "main.conf.pre-musegadget"
+    if original is not None:
+        conf.write_text(original)
+        conf.chmod(0o640)
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{conf}"
+as_root() {{ "$@"; }}
+systemd_running() {{ false; }}
+openrc_running() {{ false; }}
+dinit_running() {{ false; }}
+disable_bluez_battery() {{ :; }}
+configure_bluez
+"""
+    subprocess.run(["bash", "-c", script], check=True, timeout=60)
+    assert "ExchangeMTU = 256" in conf.read_text()
+    if original is None:
+        assert not backup.exists()
+        return
+    assert backup.read_text() == original
+    assert backup.stat().st_mode & 0o777 == 0o640
+    conf.write_text("[General]\nName = updated\n[GATT]\nExchangeMTU = 512\n")
+    subprocess.run(["bash", "-c", script], check=True, timeout=60)
+    assert "Name = updated" in conf.read_text()
+    assert "ExchangeMTU = 256" in conf.read_text()
+    assert backup.read_text() == original
+
+
 # --- BlueZ on dinit ------------------------------------------------------------
 
 DINIT_BLUETOOTHD = """type = process
@@ -2169,6 +2337,16 @@ def test_dinit_bluez_command_it_cannot_rewrite_is_left_alone(tmp_path):
     ("http://proxy.example:3128", True),
     ("http://user:p%40ss@10.0.0.1:8080", True),
     ("http://[2001:db8::1]:3128", True),
+    ("http://proxy.example:1", True),
+    ("http://proxy.example:65535", True),
+    ("http://proxy.example:000080", True),
+    ("http://:3128", False),
+    ("http://user:pw@:3128", False),
+    ("http://[]:3128", False),
+    ("http://proxy.example:0", False),
+    ("http://proxy.example:000", False),
+    ("http://proxy.example:65536", False),
+    ("http://proxy.example:18446744073709551617", False),
     ("https://proxy.example:3128", False),
     ("socks5://proxy.example:1080", False),
     ("proxy.example:3128", False),
@@ -2348,3 +2526,82 @@ def test_every_init_starts_musegadget_after_bluez():
     assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
     assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
                      (data / "musegadget.dinit").read_text(), re.M)
+
+
+@pytest.mark.parametrize("before,expected", [
+    ("[General]\n#ExchangeMTU = 517\n[GATT]\n", "[General]\n#ExchangeMTU = 517\n[GATT]\nExchangeMTU = 256\n"),
+    ("[General]\nExchangeMTU = 128\n", "[General]\nExchangeMTU = 128\n\n[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\n[Other]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n[Other]\nExchangeMTU = 512\n"),
+    ("[GATT]\n#ExchangeMTU = 517\n", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\nExchangeMTU = 128\n", "[GATT]\nExchangeMTU = 128\n"),
+    ("[GATT]", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\n#ExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 517\n",
+     "[GATT]\n#ExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 256\n"),
+])
+def test_exchange_mtu_only_changes_gatt(tmp_path, before, expected):
+    conf = tmp_path / "main.conf"
+    conf.write_text(before)
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{conf}"
+as_root() {{ "$@"; }}
+systemd_running() {{ return 0; }}
+systemctl() {{ echo restarted; }}
+disable_bluez_battery() {{ :; }}
+configure_bluez
+configure_bluez
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text() == expected
+    assert result.stdout.count("restarted") == int(before != expected)
+
+
+@pytest.mark.parametrize("args,configure", [
+    ("", True),
+    ("--no-pair", True),
+    ("--no-bluez-config", False),
+    ("--no-pair --no-bluez-config", False),
+])
+def test_no_bluez_config_is_independent_of_pairing(tmp_path, args, configure):
+    conf = tmp_path / "main.conf"
+    dropin = tmp_path / "bluetooth.service.d" / "zz-musegadget.conf"
+    before = "[GATT]\nExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 517\n"
+    after = "[GATT]\nExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 256\n"
+    conf.write_text(before)
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 0; }}
+for step in resolve_source load_saved_proxy check_proxy_confd check_system prompt_sdk_token \
+            choose_account install_packages update_ca_certificates prepare_prefix \
+            check_trust_store_before_downloads install_distutils install_uv install_musegadget \
+            check_prefix check_trust_store save_sdk_token save_proxy install_service summary; do
+    eval "$step() {{ :; }}"
+done
+BLUEZ_CONF="{conf}"
+BLUEZ_DROPIN="{dropin}"
+as_root() {{ "$@"; }}
+systemd_running() {{ return 0; }}
+openrc_running() {{ return 1; }}
+dinit_running() {{ return 1; }}
+systemctl() {{
+    if [ "$1" = cat ]; then echo "ExecStart=/usr/libexec/bluetooth/bluetoothd"; else echo "systemctl $*"; fi
+}}
+enable_bluez() {{ echo enabled; }}
+pair() {{ echo "no_pair=$NO_PAIR"; }}
+main {args}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "enabled" in result.stdout
+    assert f"no_pair={int('--no-pair' in args)}" in result.stdout
+    if configure:
+        assert conf.read_text() == after
+        assert (tmp_path / "main.conf.pre-musegadget").read_text() == before
+        assert "--noplugin=battery" in dropin.read_text()
+        assert "systemctl restart bluetooth" in result.stdout
+    else:
+        assert conf.read_text() == before
+        assert [p.name for p in tmp_path.iterdir()] == ["main.conf"]
+        assert "systemctl" not in result.stdout

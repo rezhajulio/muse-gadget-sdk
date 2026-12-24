@@ -45,6 +45,9 @@
 // config_clear_pairing() and config_clear_setup() erase it, and so does
 // config_erase_face() (a completed Link setup, the console's face.erase).
 #define CONFIG_STORE_FACE_NS "mg_face"
+// Opaque Local Pixel Pack binding for one committed pairing. Pairing clear
+// and reset erase it; face.erase leaves it intact.
+#define CONFIG_PIXEL_PAIR_ID_KEY "pixel_pair_id"
 bool config_erase_face(void);
 
 // True for a key this store keeps in its namespace: the pairing and its re-provisioning journal, the setup marker, the

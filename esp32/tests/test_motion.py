@@ -55,6 +55,9 @@ class MotionTests(unittest.TestCase):
         # Copy verbatim so quoted board/settings includes resolve to the test
         # interfaces; classifier and driver compile directly from the tree.
         (tmp / "muse_motion.c").write_text((MUSE / "muse_motion.c").read_text())
+        board = (MUSE / "boards/board_waveshare_s3_18.c").read_text()
+        start = board.index("static esp_err_t motion_enable(")
+        (tmp / "s3_18_motion.inc").write_text(board[start:board.index("#endif", start)])
         audio = (MUSE / "muse_audio.c").read_text()
         (tmp / "motion_audio_write.inc").write_text(
             audio[audio.index("esp_err_t muse_audio_write_chained("):audio.index("float muse_audio_dbfs(")])

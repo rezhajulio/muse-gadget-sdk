@@ -122,10 +122,6 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_aux, AUX_GPIO), TAG, "aux button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_pwr, PWR_GPIO), TAG, "power button");
-    /* A button that turned the board on or woke it is still down; don't count it. */
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
-    s_aux.pressed = gpio_get_level(AUX_GPIO) == 0;
-    s_pwr.pressed = gpio_get_level(PWR_GPIO) == 0;
 
     const adc_oneshot_unit_init_cfg_t adc_cfg = { .unit_id = ADC_UNIT_1 };
     ESP_RETURN_ON_ERROR(adc_oneshot_new_unit(&adc_cfg, &s_adc), TAG, "adc");

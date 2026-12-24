@@ -16,8 +16,9 @@
 // the page's Content-Security-Policy runs only scripts from this site.
 
 import {
-  createSessionLog, fingerprint, logFileName, stopMessage, transferLines, versionsMatch,
+  createSessionLog, fileStamp, fingerprint, logFileName, stopMessage, transferLines, versionsMatch,
 } from "./flasher-core.js";
+import { saveBackup } from "./flash-backup.js";
 import { flashMinimum, installFlasherHooks } from "./flasher-hooks.js";
 import { installPacedSerial } from "./paced-serial.js";
 import { isSdkToken, sendSdkToken } from "./sdk-token.js";
@@ -162,6 +163,7 @@ let manifestFailed = false;
 const MANIFEST_WAIT_MS = 20000;
 // Redraws the page's buttons once they are set up (renderSettings, below).
 let renderControls = () => {};
+
 // Resolves to whether this was still the newest selection when its
 // manifest came in; false at once when no board matches the selection.
 const update = async () => {
@@ -205,6 +207,36 @@ const showBoardNote = () => {
   renderRich($("board-note"), key && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
+
+// A folder lives only in this tab and is consumed by one install run's backup,
+// which goes into a new file there. A save-file picker isn't used: it truncates
+// an existing file it is given before the page could refuse it.
+// Leave the choice on after use: continuing without a backup is explicit.
+const backupOpt = $("backup-opt");
+let backupFolder = null;
+let choosingBackup = false;
+let backupProgress = null;
+if (backupOpt && window.showDirectoryPicker) {
+  $("backup-panel").hidden = false;
+  backupOpt.addEventListener("change", () => {
+    backupFolder = null;
+    $("backup-choice").hidden = !backupOpt.checked;
+    showStatus($("backup-status"), "");
+    renderControls();
+  });
+  $("backup-pick").addEventListener("click", async () => {
+    choosingBackup = true;
+    backupFolder = null;
+    renderControls();
+    try {
+      backupFolder = await window.showDirectoryPicker({ mode: "readwrite" });
+    } catch { /* cancellation leaves install disabled until the user decides */ }
+    choosingBackup = false;
+    showStatus($("backup-status"), message(backupFolder ? "backup.ready" : "backup.empty"), backupFolder ? "ok" : "error");
+    renderControls();
+  });
+}
+
 const selectBoard = async () => {
   if (await update()) log.add("page", `board ${board.board}: this page installs ${manifest?.version ?? "(no manifest)"}`);
 };
@@ -469,6 +501,39 @@ if (pacing) {
   customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
     getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, erase: board?.erase ?? true }),
+    beforeChange: async (loader, size, dialog) => {
+      if (!backupOpt?.checked) return;
+      const run = installRun;
+      // A retry from the same dialog (Back, then Install) after a failed erase or
+      // write: the flash from before is in this run's verified backup.
+      if (run?.backedUp && run.dialog === dialog) return;
+      const folder = backupFolder;
+      backupFolder = null;
+      const check = () => {
+        if (!folder || !run || !run.started || run.dialog !== dialog || run !== installRun ||
+            closingDialogs.has(dialog) || unplugsOf(run.port) !== run.unplugs) throw new LocalizedError("backup.failed");
+      };
+      // The dialog draws its lines (transferLines below) again for each percent.
+      const showProgress = (percent) => {
+        backupProgress = percent;
+        dialog.requestUpdate?.();
+      };
+      showProgress(0);
+      try {
+        const file = await saveBackup(loader, size, folder, `gadget-private-${fileStamp(new Date())}`, check, (fraction) => {
+          const percent = Math.floor(100 * fraction);
+          if (backupProgress !== percent) showProgress(percent);
+        });
+        run.backedUp = true;
+        showStatus($("backup-status"), message("backup.saved", { file }), "ok");
+      } catch {
+        showStatus($("backup-status"), message("backup.failed"), "error");
+        throw new LocalizedError("backup.failed");
+      } finally {
+        showProgress(null);
+        renderControls();
+      }
+    },
     onErase: () => {
       if (installRun) installRun.erased = true;
       log.add("install", "erasing the flash");
@@ -493,7 +558,7 @@ if (pacing) {
         } else {
           installRun = {
             dialog, board, manifest, port: dialog.port, started: false, erased: false, writeStarted: false,
-            installed: false, oldVersion: null, unplugs: pickedAt.get(dialog.port) ?? unplugsOf(dialog.port),
+            installed: false, backedUp: false, oldVersion: null, unplugs: pickedAt.get(dialog.port) ?? unplugsOf(dialog.port),
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
@@ -557,7 +622,8 @@ if (pacing) {
         }
       },
       // Drawn into the dialog, in the page's language.
-      transferLines: () => transferLines(board),
+      transferLines: () => backupProgress === null ? transferLines(board)
+        : [message("backup.progress", { percent: backupProgress }), ...transferLines(board)],
       onFinished: () => log.add("install", "written; closing the installer to check the version"),
     },
   });
@@ -825,6 +891,10 @@ const renderSettings = () => {
   // The button opens the port before the dialog that closes it: on only once the dialog is defined.
   const dialogDefined = Boolean(customElements.get("ewt-install-dialog"));
   $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !dialogDefined;
+  if (backupOpt) {
+    backupOpt.disabled = $("backup-pick").disabled = installing || choosingBackup;
+    if (choosingBackup || (backupOpt.checked && !backupFolder)) $("install-activate").disabled = true;
+  }
   const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
   if (dialogNote) dialogNote.hidden = !dialogFailed || dialogDefined;
   $("send-token").disabled = !pacing || holding || tokenSending || installing;

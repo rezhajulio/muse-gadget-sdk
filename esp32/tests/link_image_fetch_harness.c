@@ -582,6 +582,13 @@ void daily_wake_command(void) {
     CHECK(!image_fetch_claim(), "the after-command minute restarted after the download slot opened");
     ++g_wake_commands;
 }
+
+// A download began (a refresh's image is one begun after its request).
+static int g_wake_draw_begins;
+
+void daily_wake_draw_begin(void) {
+    ++g_wake_draw_begins;
+}
 #endif
 
 static bool g_draw_ok = true;   // what the screen's refresh does
@@ -880,8 +887,10 @@ static void test_daily_wake_draws(void) {
     reset_vm(5 * ROW_BYTES);
     g_wake_drawn = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     CHECK(g_result.ok && g_wake_drawn == 1, "a whole image: %s, %d", g_result.message, g_wake_drawn);
 
     // The rows of a transfer that broke off show, but aren't the image.
@@ -891,8 +900,10 @@ static void test_daily_wake_draws(void) {
     g_wake_drawn = 0;
     g_wake_gone = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("big.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     CHECK(!g_result.ok && g_rows_drawn > 0, "a broken transfer: %s, %d rows", g_result.message, g_rows_drawn);
     CHECK(g_wake_drawn == 0, "a broken transfer ended the wait");
     // ...and its rows went up over the last image: that one no longer counts.
@@ -904,8 +915,10 @@ static void test_daily_wake_draws(void) {
     g_refresh_fails = true;
     g_wake_drawn = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     g_refresh_fails = false;
     expect_failure("refresh failed");
     CHECK(strcmp(g_result.code, "display_failed") == 0, "code %s", g_result.code);
@@ -917,8 +930,10 @@ static void test_daily_wake_draws(void) {
     g_refresh_skipped = true;
     g_wake_drawn = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     g_refresh_skipped = false;
     expect_failure("image replaced before it showed");
     CHECK(g_wake_drawn == 0, "a skipped refresh ended the wait");
@@ -927,8 +942,10 @@ static void test_daily_wake_draws(void) {
     reset_server();
     reset_vm(0);
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("empty.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     CHECK(g_result.ok && g_wake_drawn == 0, "empty file: %s", g_result.message);
 }
 #endif

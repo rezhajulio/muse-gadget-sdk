@@ -28,6 +28,15 @@ normal, not a fault. Send the day's image during the morning window, or ask
 the user to press a button to wake it. Each image stays on the screen until
 the next one, through its sleep and restarts.
 
+## Green button
+
+With the green-button request (the default), its green button sends you a
+chat message asking for an image on its display: by default today's image
+again, as it may have missed the morning's or restarted. Answer by drawing
+that image, at any time of day.
+It waits up to 10 minutes to reach you, then up to 10 more for the image,
+and sleeps a minute after it's drawn (or once the button's 5 minutes end).
+
 ## Drawing
 
 Use display.draw_file for an image in the Muse workspace, or display.draw_url

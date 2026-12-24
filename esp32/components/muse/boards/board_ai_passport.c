@@ -66,7 +66,7 @@ static const char *TAG = "board";
 #define LCD_PCLK_HZ (80 * 1000 * 1000)
 #define BL_HZ 5000
 #define LVGL_TASK_STACK 6144       /* down from the adapter's 8 KB: drawing runs on LVGL's own thread */
-#define DRAW_BUF_LINES 12          /* one buffer, 5.6 KB of internal RAM: a second is heap the Link session needs */
+#define DRAW_BUF_LINES 8           /* one buffer, 3.8 KB of internal RAM: the rest of the heap goes to the Link session */
 
 #define I2C_SDA GPIO_NUM_10
 #define I2C_SCL GPIO_NUM_7

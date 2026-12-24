@@ -380,7 +380,7 @@ static esp_err_t pmic_irq_clear(bool *key)
  *   it stays set (holding the line low) until WAKE_SRC is cleared. GPIO level
  *   changes (the charger's CHG_STAT on GPIO2) and 5VIN/battery events stay
  *   masked too; USB power is noticed by the timeout as before.
- * The pin is open drain; GPIO12's internal pull-up (muse_gpio_button_init)
+ * The pin is open drain; GPIO12's internal pull-up (muse_gpio_irq_line_init)
  * holds it high, also in light sleep (PM_SLP_DISABLE_GPIO is off).
  */
 static esp_err_t pmic_irq_setup(void)
@@ -877,18 +877,17 @@ static esp_err_t init(void)
     vTaskDelay(pdMS_TO_TICKS(120));   /* the panel's wake from reset */
     imu_rest();
 
+    /* A button that woke the board from power-off is still down: its init
+     * doesn't count it. The PMIC key arms only after a debounced release,
+     * even if its first read fails. */
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_speaker, SPEAKER_GPIO), TAG, "speaker button");
-    /* A button that woke the board from power-off is still down; don't count it.
-     * The PMIC key arms only after a debounced release, even if its first read fails. */
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
-    s_speaker.pressed = gpio_get_level(SPEAKER_GPIO) == 0;
     s_power_pressed = s_power_candidate = true;
     s_power_changed_at = esp_timer_get_time();
 
     /* Without the PM1's interrupt, wait_buttons() polls the red key every
      * REST_FALLBACK_MS instead (the two GPIO keys still interrupt). */
-    s_pmic_irq = muse_gpio_button_init(&s_irq_line, PMIC_IRQ_GPIO) == ESP_OK && pmic_irq_setup() == ESP_OK;
+    s_pmic_irq = muse_gpio_irq_line_init(&s_irq_line, PMIC_IRQ_GPIO) == ESP_OK && pmic_irq_setup() == ESP_OK;
     if (!s_pmic_irq) {
         ESP_LOGW(TAG, "power key interrupt not set up: polling the power key at rest");
     }

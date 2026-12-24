@@ -61,7 +61,9 @@ class Element {
 const elements = new Map();
 for (const [, tag, attrs] of html.matchAll(/<([a-z][\w-]*)\b([^>]*)>/g)) {
   const attributes = Object.fromEntries([...attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([, n, v]) => [n, v ?? ""]));
-  if (attributes.id) elements.set(attributes.id, new Element(tag, attributes));
+  // The language buttons have no id: they go in as lang-en and lang-ja.
+  const id = attributes.id ?? (attributes["data-lang"] && `lang-${attributes["data-lang"]}`);
+  if (id) elements.set(id, new Element(tag, attributes));
 }
 const el = (id) => {
   assert.ok(elements.has(id), id);
@@ -163,8 +165,11 @@ class InstallDialog {
     await this.port.open({ baudRate: 115200 });
   }
   _startInstall() {}
-  _renderProgress() {}
+  // What its progress screen shows: the label and what the page adds under it.
+  _renderProgress(label) { return label; }
   _renderInstall() {}
+  // Lit draws the dialog again: what its install screen shows is kept.
+  requestUpdate() { this.shown = this._renderProgress("Erasing device..."); }
   // Its X, or the page, closes it: the page hears it close once its closing animation is over.
   _closeDialog() {
     this.closeCalls = (this.closeCalls ?? 0) + 1;
@@ -275,8 +280,237 @@ const settledNow = (promise) => Promise.race([promise.then(() => true, () => tru
 const PORT_ACTIONS = ["board", "install-activate", "send-token", "check-version", "settings-connect"];
 const actionsOn = () => PORT_ACTIONS.every((id) => !el(id).disabled);
 
+// The browser's file pickers, as Chromium has them: the save-file picker creates the file the
+// user names, or truncates it if it is there, before it returns
+// (content/browser/file_system_access/file_system_access_manager_impl.cc); the folder picker
+// hands over the folder. `chooses` is the file the user picks, or the folder it is in; null
+// cancels. One folder: `disk`.
+const disk = new Map();   // file name -> Blob
+let chooses = null;
+const named = (name, message) => Object.assign(new Error(message), { name });
+const fileHandle = (name) => ({
+  kind: "file",
+  name,
+  getFile: async () => disk.get(name),
+  createWritable: async () => {
+    const parts = [];
+    return {
+      write: async (data) => { parts.push(data); },
+      close: async () => { disk.set(name, new Blob(parts)); },
+      abort: async () => {},
+    };
+  },
+});
+const folder = {
+  kind: "directory",
+  name: "private",
+  getFileHandle: async (name, { create = false } = {}) => {
+    if (!disk.has(name)) {
+      if (!create) throw named("NotFoundError", "A requested file or directory could not be found.");
+      disk.set(name, new Blob());
+    }
+    return fileHandle(name);
+  },
+};
+window.showSaveFilePicker = async () => {
+  if (!chooses) throw named("AbortError", "The user aborted a request.");
+  disk.set(chooses, new Blob());
+  return fileHandle(chooses);
+};
+window.showDirectoryPicker = async () => {
+  if (!chooses) throw named("AbortError", "The user aborted a request.");
+  return folder;
+};
 await import(new URL("page.js", dir));
 const { DeviceSettingsSession } = await import(new URL("device-settings.js", dir));
+const { STRINGS, render } = await import(new URL("i18n.js", dir));
+const { transferLines } = await import(new URL("flasher-core.js", dir));
+
+// The board the page starts on, and the lines its installs must show.
+const BOARD = JSON.parse(await readFile(new URL("boards.json", dir), "utf8"))[0];
+const WARNINGS = transferLines(BOARD).map(render);
+// A 4 MB gadget's flash, and esptool-js's stub loader for one install attempt on it: 256 KiB a
+// read, each followed by its checksum frame. `gate()`, if given, is awaited in each read.
+const FLASH = new Uint8Array(4 * 1024 * 1024).map((_, i) => i % 251);
+const backupLoader = ({ gate, erase = async () => {}, write = async () => {} } = {}) => {
+  const loader = {
+    IS_STUB: true,
+    reads: 0,
+    DETECTED_FLASH_SIZES: { 0x16: "4MB" },
+    readFlashId: async () => 0x160000,
+    flashSizeBytes: () => FLASH.length,
+    readFlash: async (offset, size) => {
+      loader.reads++;
+      await gate?.();
+      return FLASH.slice(offset, offset + size);
+    },
+    transport: { read: async () => new Uint8Array(16) },
+    eraseFlash: erase,
+    writeFlash: write,
+  };
+  return loader;
+};
+const holds = async (name, bytes) => Buffer.from(await disk.get(name).arrayBuffer()).equals(Buffer.from(bytes));
+// Back up flash before installing, into what the user picks next (null: a cancelled picker).
+const chooseBackup = async (choice) => {
+  el("backup-opt").checked = true;
+  await el("backup-opt").dispatch("change");
+  chooses = choice;
+  await el("backup-pick").click();
+  chooses = null;
+};
+const backupOff = async () => {
+  el("backup-opt").checked = false;
+  await el("backup-opt").dispatch("change");
+};
+// The user starts the dialog's install (erasing first) and confirms it: the page stops its version
+// read, and the install closes the port for esptool to open.
+const confirm = async (dialog) => {
+  dialog._startInstall(true);
+  dialog._state = "INSTALL";
+  const confirming = dialog._confirmInstall();
+  await until(() => dialog.port.closing, "the dialog closes the port to install");
+  dialog.port.closing();
+  await until(() => dialog.port.opening, "esptool opens the port again");
+  dialog.port.opening.resolve();
+  await confirming;
+  dialog._installConfirmed = true;
+};
+const confirmedDialog = async (port) => {
+  const { opening } = await openForInstall(port);
+  port.opening.resolve();
+  await opening;
+  const dialog = new InstallDialog();
+  dialog.port = port;
+  await dialog._initialize();
+  dialog._manifest = { version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 };
+  await confirm(dialog);
+  return dialog;
+};
+// The lines the dialog showed under its progress when it was last drawn.
+const shownLines = (dialog) => (dialog.shown?.[1]?.children ?? []).filter((n) => n.localName === "strong").map((n) => n.textContent);
+const backupProgress = (percent) => STRINGS.en["backup.progress"].replace("{percent}", percent);
+
+test("with a backup selected, Connect & install stays off until a folder is chosen", async () => {
+  await idle();
+  const install = el("install-activate");
+  await chooseBackup(null);
+  assert.equal(install.disabled, true);
+  await chooseBackup("gadget-private.bin");
+  assert.equal(install.disabled, false);
+  await backupOff();
+  await idle();
+});
+
+test("a backup never replaces a file that is there: an earlier backup stays whole, and the new one is checked", async (t) => {
+  await idle();
+  const port = new SerialPort();
+  let dialog;
+  t.after(async () => {
+    await backupOff();
+    await settle(port, dialog && dialogClosed(dialog));
+  });
+  disk.clear();
+  const earlier = new Uint8Array(FLASH.length).fill(7);
+  disk.set("gadget-private.bin", new Blob([earlier]));
+  await chooseBackup("gadget-private.bin");   // the earlier backup, or the folder it is in
+  assert.ok(await holds("gadget-private.bin", earlier), "the earlier backup is whole");
+  assert.equal(el("install-activate").disabled, false);
+  dialog = await confirmedDialog(port);
+  window.esploader = backupLoader();
+  await window.esploader.eraseFlash();
+  await window.esploader.writeFlash({});
+  const made = [...disk.keys()].filter((name) => name !== "gadget-private.bin");
+  assert.equal(made.length, 1, "one new file");
+  assert.match(made[0], /^gadget-private-\d{8}-\d{6}\.bin$/);
+  assert.ok(await holds(made[0], FLASH), "it holds the flash");
+  assert.ok(await holds("gadget-private.bin", earlier), "the earlier backup is still whole");
+  assert.equal(el("backup-status").textContent, STRINGS.en["backup.saved"].replace("{file}", made[0]));
+  assert.equal(el("backup-status").className, "status ok");
+});
+
+test("the backup's status says ok or error, and follows the language", async (t) => {
+  await idle();
+  t.after(async () => {
+    await el("lang-en").click();
+    await backupOff();
+  });
+  const status = el("backup-status");
+  await chooseBackup(null);
+  assert.equal(status.textContent, STRINGS.en["backup.empty"]);
+  assert.equal(status.className, "status error");
+  await chooseBackup("gadget-private.bin");
+  assert.equal(status.textContent, STRINGS.en["backup.ready"]);
+  assert.equal(status.className, "status ok");
+  await el("lang-ja").click();
+  assert.equal(status.textContent, STRINGS.ja["backup.ready"]);
+  assert.equal(status.className, "status ok");
+});
+
+test("the dialog shows the backup's progress from its first read, beside the board's warnings, then the warnings alone", async (t) => {
+  await idle();
+  const port = new SerialPort();
+  let dialog;
+  t.after(async () => {
+    await backupOff();
+    await settle(port, dialog && dialogClosed(dialog));
+  });
+  disk.clear();
+  await chooseBackup("gadget-private.bin");
+  dialog = await confirmedDialog(port);
+  // The first read of the backup and the first of its check wait for the test, and so does the erase.
+  let held = null;
+  let erasing = null;
+  const loader = backupLoader({
+    gate: () => (loader.reads === 1 || loader.reads === 17) && new Promise((resolve) => { held = resolve; }),
+    erase: () => new Promise((resolve) => { erasing = resolve; }),
+  });
+  window.esploader = loader;
+  const erase = window.esploader.eraseFlash();
+  await until(() => held, "the backup reads its first block");
+  assert.deepEqual(shownLines(dialog), [backupProgress(0), ...WARNINGS], "from the first read");
+  held();
+  held = null;
+  await until(() => held, "the check reads its first block");
+  assert.deepEqual(shownLines(dialog), [backupProgress(50), ...WARNINGS], "halfway");
+  held();
+  await until(() => erasing, "the erase starts");
+  assert.deepEqual(shownLines(dialog), WARNINGS, "while it erases");
+  erasing();
+  await erase;
+  await window.esploader.writeFlash({});
+});
+
+test("a retry from the dialog (Back, then Install) after a failed erase keeps the run's verified backup and installs", async (t) => {
+  await idle();
+  const port = new SerialPort();
+  let dialog;
+  t.after(async () => {
+    await backupOff();
+    await settle(port, dialog && dialogClosed(dialog));
+  });
+  disk.clear();
+  await chooseBackup("gadget-private.bin");
+  dialog = await confirmedDialog(port);
+  window.esploader = backupLoader({ erase: async () => { throw new Error("erase failed"); } });
+  await assert.rejects(window.esploader.eraseFlash(), /erase failed/);
+  assert.equal(disk.size, 1, "one backup");
+  const verified = el("backup-status").textContent;
+  assert.match(verified, /^Backup verified/);
+  // ESP Web Tools' error screen has Back: then Install again, on a new loader.
+  dialog._state = "DASHBOARD";
+  await dialog._initialize();
+  await confirm(dialog);
+  let erases = 0;
+  let writes = 0;
+  const retry = backupLoader({ erase: async () => { erases++; }, write: async () => { writes++; } });
+  window.esploader = retry;
+  await window.esploader.eraseFlash();
+  await window.esploader.writeFlash({});
+  assert.deepEqual({ erases, writes, reads: retry.reads }, { erases: 1, writes: 1, reads: 0 }, "erased and written, no second backup");
+  assert.equal(disk.size, 1, "still one backup");
+  assert.equal(el("backup-status").textContent, verified);
+});
 
 test("a port picker holds the board from its call until it's cancelled, or the port it gave fails to open", async (t) => {
   await idle();

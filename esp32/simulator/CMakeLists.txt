@@ -336,6 +336,28 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
             -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_caption_layout COMMAND muse_caption_layout_test)
+    # The ESP-Mosaico's 24 px Korean captions (CONFIG_MUSE_CJK_FONT_24): Noto Sans KR in replies, labels and the
+    # call subtitles' band, with the production pager.
+    set(korean_sources ${caption_sources})
+    list(REMOVE_ITEM korean_sources "${MUSE_COMPONENT_DIR}/muse_subs.c")
+    add_executable(muse_korean_captions_test tests/korean_captions_harness.c tests/korean_subs_probe.c
+        ${korean_sources}
+        "${MUSE_COMPONENT_DIR}/muse_chat_text.c"
+        "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_24.c")
+    set_source_files_properties(tests/korean_subs_probe.c PROPERTIES
+        COMPILE_DEFINITIONS "CONFIG_LV_FONT_MONTSERRAT_20=1;CONFIG_LV_FONT_MONTSERRAT_28=1")
+    target_include_directories(muse_korean_captions_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_korean_captions_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_korean_captions_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_korean_captions_test PRIVATE
+        CONFIG_MUSE_CJK_FONT=1 CONFIG_MUSE_CJK_FONT_24=1 MUSE_SIM_CHAT_TEXT=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_korean_captions_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_korean_captions COMMAND muse_korean_captions_test)
+    set_tests_properties(muse_korean_captions PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;MUSE_SIM_BOARD=mosaico" TIMEOUT 60)
     # The StopWatch's rim hints at each Settings > Display > Rotation row, on the v1.0 home and the classic face.
     add_executable(muse_rim_hints_test tests/rim_hints_harness.c ${caption_sources})
     target_include_directories(muse_rim_hints_test PRIVATE ${caption_includes})
@@ -404,6 +426,20 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_avatar_canvas COMMAND muse_avatar_canvas_test)
     add_test(NAME muse_avatar_canvas_face COMMAND muse_avatar_canvas_test face)
     set_tests_properties(muse_avatar_canvas muse_avatar_canvas_face PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    # The AI Passport's still Muse: the UI and the default avatar built for it (tests/still_avatar_pixel.c).
+    set(still_sources ${caption_sources})
+    list(REMOVE_ITEM still_sources "${MUSE_SIM_AVATAR_SOURCE}")
+    add_executable(muse_still_avatar_test tests/still_avatar_harness.c tests/still_avatar_pixel.c ${still_sources})
+    target_include_directories(muse_still_avatar_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_still_avatar_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_still_avatar_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_still_avatar_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_still_avatar COMMAND muse_still_avatar_test)
+    add_test(NAME muse_still_avatar_retry COMMAND muse_still_avatar_test retry)
+    set_tests_properties(muse_still_avatar muse_still_avatar_retry PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_motion_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
@@ -508,6 +544,48 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_latest_reply COMMAND muse_latest_reply_test)
     set_tests_properties(muse_latest_reply PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
+    # CJK beside the screen language's letters on reply pages and the home's state line: a Brazilian Portuguese
+    # build with Unifont's CJK, a Vietnamese one with Noto's, and a Portuguese ESP-Mosaico one with its 24 px Korean
+    # (CONFIG_MUSE_CJK_FONT_24). The CJK fonts are data: built once each.
+    add_library(muse_sim_cjk_unifont OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_16.c")
+    add_library(muse_sim_cjk_noto OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_noto_16.c")
+    add_library(muse_sim_cjk_24 OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_24.c")
+    foreach(cjk_font muse_sim_cjk_unifont muse_sim_cjk_noto muse_sim_cjk_24)
+        target_link_libraries(${cjk_font} PRIVATE ${MUSE_SIM_LVGL_TARGET})
+    endforeach()
+    foreach(lang pt vi pt24)
+        set(lang_board "")
+        if(lang STREQUAL "pt")
+            set(lang_fonts pt_14 pt_16 pt_20 pt_28)
+            set(lang_defs CONFIG_MUSE_UI_LANG_PT_BR=1)
+            set(cjk_font muse_sim_cjk_unifont)
+        elseif(lang STREQUAL "pt24")
+            set(lang_fonts pt_14 pt_16 pt_20 pt_28)
+            set(lang_defs CONFIG_MUSE_UI_LANG_PT_BR=1 CONFIG_MUSE_CJK_FONT_24=1)
+            set(cjk_font muse_sim_cjk_24)
+            set(lang_board ";MUSE_SIM_BOARD=mosaico")
+        else()
+            set(lang_fonts vi_14 vi_20 vi_28)
+            set(lang_defs CONFIG_MUSE_UI_LANG_VI=1 CONFIG_MUSE_CJK_FONT_NOTO=1)
+            set(cjk_font muse_sim_cjk_noto)
+        endif()
+        list(TRANSFORM lang_fonts PREPEND "${MUSE_COMPONENT_DIR}/fonts/muse_font_")
+        list(TRANSFORM lang_fonts APPEND ".c")
+        add_executable(muse_cjk_lang_${lang}_test tests/cjk_lang_harness.c ${caption_sources} ${lang_fonts}
+            "${MUSE_COMPONENT_DIR}/fonts/muse_font_latin_16.c" $<TARGET_OBJECTS:${cjk_font}>)
+        target_include_directories(muse_cjk_lang_${lang}_test PRIVATE ${caption_includes})
+        target_link_libraries(muse_cjk_lang_${lang}_test PRIVATE ${caption_libraries})
+        target_compile_options(muse_cjk_lang_${lang}_test PRIVATE ${caption_compile_options})
+        target_compile_definitions(muse_cjk_lang_${lang}_test PRIVATE
+            CONFIG_MUSE_CJK_FONT=1 CONFIG_MUSE_LATIN_FONT=1 ${lang_defs})
+        if(MUSE_SIM_SANITIZERS)
+            target_link_options(muse_cjk_lang_${lang}_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+        add_test(NAME muse_cjk_lang_${lang} COMMAND muse_cjk_lang_${lang}_test)
+        set_tests_properties(muse_cjk_lang_${lang} PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1${lang_board}"
+            TIMEOUT 30)
+    endforeach()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_executable(muse_ring_clip_test tests/muse_ring_clip_harness.c)
     target_include_directories(muse_ring_clip_test PRIVATE "${MUSE_COMPONENT_DIR}")

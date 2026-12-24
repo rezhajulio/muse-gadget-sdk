@@ -18,6 +18,7 @@
 
 #if CONFIG_HOMEHUB_DAILY_WAKE
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,10 @@
 #include "config_store.h"
 #include "daily_wake_core.h"
 #include "image_fetch.h"
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+#include "identity.h"
+#include "noise_control.h"
+#endif
 #include "led_status.h"
 #include "muse_bootguard.h"
 #include "ota.h"
@@ -80,6 +85,7 @@ static const dw_policy_t s_policy = {
     .early_max_s = EARLY_MAX_S,
     .button_awake_s = CONFIG_HOMEHUB_DAILY_WAKE_BUTTON_AWAKE_S,
     .after_draw_s = 60,
+    .refresh_wait_s = 10 * 60,
     .after_command_s = 60,
     .schedule_fallback_s = 40 * 60,
     .near_window_s = MIN_SLEEP_S,
@@ -101,7 +107,8 @@ typedef struct __attribute__((packed)) {
     uint16_t awake_s;       // this wake's length
     int16_t drift_s;        // SNTP minus the RTC's own time at this wake, 0 unknown
     uint8_t why;            // dw_wake_t, or 3 for an early wake sent back to sleep
-    uint8_t flags;          // bit 0: drawn, bit 1: clock set by SNTP, bit 2: by the server's Date
+    uint8_t flags;          // bit 0: drawn, bit 1: clock set by SNTP, bit 2: by the server's Date,
+                            // bit 3: refresh asked
 } dw_record_t;
 
 typedef struct {
@@ -156,9 +163,10 @@ static void history_print(void) {
                 localtime_r(&t, &tm);
                 strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
             }
-            ESP_LOGI(TAG, "  %s %-8s awake %5us, battery %4u mV, drift %+ds, slept %lus%s%s", when,
+            ESP_LOGI(TAG, "  %s %-8s awake %5us, battery %4u mV, drift %+ds, slept %lus%s%s%s", when,
                      why_name(r->why), r->awake_s, r->battery_mv, r->drift_s, (unsigned long)r->sleep_s,
-                     (r->flags & 1) ? ", drawn" : "", (r->flags & 4) ? ", server date" : (r->flags & 2) ? ", sntp" : "");
+                     (r->flags & 1) ? ", drawn" : "", (r->flags & 4) ? ", server date" : (r->flags & 2) ? ", sntp" : "",
+                     (r->flags & 8) ? ", refresh asked" : "");
         }
     }
     free(hist);
@@ -196,6 +204,11 @@ static volatile int16_t s_drift_s;
 static time_t s_server_date;
 static int64_t s_server_date_ms;
 static bool s_drawn;
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+// The refresh's requests, under the lock.
+static dw_refresh_t s_refresh;
+#endif
+static bool s_refresh_asked;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -288,6 +301,12 @@ void daily_wake_boot(void) {
     s_rtc_sched_ok = false;
     time_t sched = s_sched_at_start;
     dw_awake_begin(&s_awake, &s_policy, s_why, now_ms(), sched, sched != 0, s_rtc_last_draw);
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+    // The setup button's press that woke it is its tap: button.c starts too
+    // late to see it.
+    dw_refresh_init(&s_refresh, &s_policy, s_wake_gpio == GREEN_GPIO, now_ms());
+    if (s_wake_gpio == GREEN_GPIO) dw_awake_refresh(&s_awake, &s_policy, now_ms());
+#endif
     char when[24] = "unknown";
     if (known) {
         struct tm tm;
@@ -324,12 +343,44 @@ void daily_wake_image_gone(void) {
     UNLOCK();
 }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+void daily_wake_refresh_press(bool held_at_start) {
+    LOCK();
+    // The release of the press that woke the board, or a tap while Muse has
+    // the request already, is no second one (two could make two images).
+    dw_tap_t tap = dw_refresh_tap(&s_refresh, &s_policy, held_at_start, now_ms());
+    if (tap == DW_TAP_NEW) {
+        dw_awake_refresh(&s_awake, &s_policy, now_ms());
+    } else {
+        dw_awake_press(&s_awake, &s_policy, now_ms());
+    }
+    UNLOCK();
+    ESP_LOGI(TAG, "setup button tap: %s",
+             tap == DW_TAP_NEW ? "refresh" : tap == DW_TAP_ASKED ? "Muse has the request already" : "the press that woke it");
+}
+#endif
+
+// The order of a download's beginning and a refresh's send, under the lock: a
+// count, not a clock, so neither is taken for the other within a millisecond.
+static uint64_t s_order;
+static uint64_t s_draw_began_order;   // the latest image download's beginning (one at a time)
+
+void daily_wake_draw_begin(void) {
+    LOCK();
+    s_draw_began_order = ++s_order;
+    UNLOCK();
+}
+
 void daily_wake_drawn(void) {
     time_t wall = 0;
     if (!schedule_clock(&wall)) wall = 0;
     LOCK();
     s_drawn = true;
     dw_awake_drawn(&s_awake, &s_policy, now_ms(), wall);
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+    // The refresh's image (begun after its request went out) is done with it.
+    if (dw_refresh_drawn(&s_refresh, s_draw_began_order)) dw_awake_refresh_drawn(&s_awake, &s_policy, now_ms());
+#endif
     UNLOCK();
     ESP_LOGI(TAG, "image drawn");
 }
@@ -410,6 +461,104 @@ static bool server_clock_check(int64_t now, int64_t wifi_since_ms) {
     set_clock_from_server(srv);
     return true;
 }
+
+// ---- The refresh request (CONFIG_HOMEHUB_DAILY_WAKE_REFRESH) ------------------
+
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+_Static_assert(DW_REQ_NO_SESSION == NOISE_CTRL_REQ_NO_SESSION, "daily_wake_core's no-session status");
+
+// The request on the wire (dw_chat_t, host-tested), under s_chat_mux: the
+// session task's callback and this task both use it.
+static portMUX_TYPE s_chat_mux = portMUX_INITIALIZER_UNLOCKED;
+static dw_chat_t s_chat;
+
+// On the session task. This answers the message only (as muse_chat_link.c's
+// note: the turn's events come on /chat/subscribe): after a 2xx, a turn that
+// fails isn't seen, and the board waits out the image's wait.
+static void on_chat(void *ctx, int status, const uint8_t *data, size_t len, bool end) {
+    (void)data;
+    (void)len;
+    taskENTER_CRITICAL(&s_chat_mux);
+    dw_chat_event(&s_chat, (uint32_t)(uintptr_t)ctx, status, end);
+    taskEXIT_CRITICAL(&s_chat_mux);
+}
+
+static dw_send_t send_refresh(uint32_t press) {
+    if (!noise_ctrl_is_connected()) return DW_SEND_LATER;
+    // The id the credentials are for, as the picture test's request
+    // (session_image.c): none yet, no request.
+    const char *node = identity_paired_node_id();
+    if (!node[0]) return DW_SEND_LATER;
+    // Static, off the task's stack: only this task sends.
+    static char body[DW_REFRESH_PROMPT_MAX * 2 + DW_NODE_ID_MAX * 6 + 160];
+    size_t len = dw_refresh_body(body, sizeof(body), CONFIG_HOMEHUB_DAILY_WAKE_REFRESH_PROMPT,
+                                 identity_ble_name(), node);
+    if (!len) {
+        ESP_LOGW(TAG, "refresh request not sent: CONFIG_HOMEHUB_DAILY_WAKE_REFRESH_PROMPT is over %d bytes",
+                 DW_REFRESH_PROMPT_MAX);
+        return DW_SEND_NEVER;
+    }
+    static const char *const headers[] = {"Content-Type", "application/json", NULL};
+    taskENTER_CRITICAL(&s_chat_mux);
+    uint32_t gen = dw_chat_start(&s_chat, press);
+    taskEXIT_CRITICAL(&s_chat_mux);
+    int64_t id = noise_ctrl_req_open("POST", "/chat/stream", headers, false, on_chat, (void *)(uintptr_t)gen);
+    if (!id || !noise_ctrl_req_send(id, body, len, true, 0)) {
+        if (id) noise_ctrl_req_cancel(id);
+        taskENTER_CRITICAL(&s_chat_mux);
+        dw_chat_closed(&s_chat, gen);   // its callback may not come
+        taskEXIT_CRITICAL(&s_chat_mux);
+        return DW_SEND_FAILED;
+    }
+    ESP_LOGI(TAG, "asked Muse to refresh the display (%u bytes)", (unsigned)len);
+    return DW_SEND_QUEUED;
+}
+
+// Each pass: Muse's answer, then (one request open at a time) the press's
+// request, claimed before its send so a tap during it joins it.
+static void refresh_poll(int64_t now) {
+    uint32_t press = 0;
+    int status = 0;
+    taskENTER_CRITICAL(&s_chat_mux);
+    bool got = dw_chat_answer(&s_chat, &press, &status);
+    bool open = s_chat.open;
+    taskEXIT_CRITICAL(&s_chat_mux);
+    if (got) {
+        LOCK();
+        dw_refresh_answer_t a = dw_refresh_on_answer(&s_refresh, press, status);
+        if (a == DW_REFRESH_GIVE_UP) dw_awake_refresh_dropped(&s_awake);
+        UNLOCK();
+        if (a == DW_REFRESH_TAKEN && status >= 200 && status < 300) {
+            ESP_LOGI(TAG, "Muse took the refresh request: HTTP %d", status);
+        } else if (a == DW_REFRESH_TAKEN) {
+            ESP_LOGW(TAG, "the refresh request may not have reached Muse (%d): waiting for an image", status);
+        } else if (a == DW_REFRESH_GIVE_UP) {
+            ESP_LOGW(TAG, "Muse refused the refresh request (%d): press again", status);
+        }
+    }
+    if (open) return;   // one at a time: the image's download keeps a stream
+    LOCK();
+    press = dw_refresh_claim(&s_refresh, now);
+    // The send's place among downloads' beginnings, taken before it goes: a
+    // download begun while it's sent counts as after it (today's image).
+    uint64_t order = press ? ++s_order : 0;
+    UNLOCK();
+    if (!press) return;
+    dw_send_t sent = send_refresh(press);
+    LOCK();
+    dw_sent_t r = dw_refresh_sent(&s_refresh, &s_policy, press, sent, now_ms(), order);
+    if (r == DW_SENT_FIRST) {
+        s_refresh_asked = true;
+        dw_awake_refresh_sent(&s_awake, &s_policy, now_ms());   // the image's wait starts at the send
+    } else if (r == DW_SENT_GIVE_UP) {
+        dw_awake_refresh_dropped(&s_awake);
+    }
+    UNLOCK();
+    if (r == DW_SENT_GIVE_UP) ESP_LOGW(TAG, "the refresh request couldn't be sent: press again");
+}
+#else
+static void refresh_poll(int64_t now) { (void)now; }
+#endif
 
 // ---- Sleep ----------------------------------------------------------------------
 
@@ -525,7 +674,8 @@ static void go_to_sleep(uint8_t why, int64_t sleep_s, time_t wall, bool known) {
         .awake_s = (uint16_t)(awake_s > UINT16_MAX ? UINT16_MAX : awake_s),
         .drift_s = s_drift_s,
         .why = why,
-        .flags = (s_drawn ? 1 : 0) | (s_synced && !s_clock_from_server ? 2 : 0) | (s_clock_from_server ? 4 : 0),
+        .flags = (s_drawn ? 1 : 0) | (s_synced && !s_clock_from_server ? 2 : 0) | (s_clock_from_server ? 4 : 0)
+                 | (s_refresh_asked ? 8 : 0),
     };
     history_append(&rec);
     char next[24] = "?";
@@ -610,6 +760,8 @@ static void daily_wake_task(void *arg) {
             dw_awake_clock_set(&s_awake, &s_policy, now, wall);
             UNLOCK();
         }
+
+        refresh_poll(now);
 
         // A scheduled wake the server's Date showed to be early goes back to sleep until
         // the window, as soon as nothing (a button, a command, a blocker)

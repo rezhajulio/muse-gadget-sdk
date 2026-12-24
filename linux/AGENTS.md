@@ -137,7 +137,7 @@ as given; a local source goes as a link under that work directory, so uv
 never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
-`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
+`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--no-bluez-config`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
 keep it that way. It writes files from a pipe with `write_root_file` (a new
 root-only file beside the target, then a rename), never `install /dev/stdin`,
 which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
@@ -162,7 +162,11 @@ Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
 token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
 token, the run record's file, and the pairing lock; a crash report waiting in
 it, or the record a stopped service left, goes with the owner), so a file
-added later goes with the owner too; the pairing goes last. There's no Wi-Fi
+added later goes with the owner too; the pairing goes last. Until it is gone,
+a pairing the Muse removed or revoked keeps a mark (`config.REJECTED_FILE`,
+its hash, only in a state directory this package owns, removed after the
+pairing): `config.pairing_state()` reads it as removed, so neither the service
+nor the CLI uses it. There's no Wi-Fi
 to forget: the client never stores the network the app sends
 (`tests/test_ble_setup.py`).
 A running service follows the saved pairing (`config.pairing_owner()`): once
@@ -191,7 +195,9 @@ two in a row end the pairing. So:
   start. The rotated pair is saved the moment it arrives, from that thread,
   so a stopping or cancelled service can't drop it, and the journal goes.
 - `save_json` syncs the file and then the directory, so a power cut after
-  a save never brings back the replaced pairing.
+  a save never brings back the replaced pairing. A rotated pair renamed into
+  place whose directory sync then fails is the saved pairing all the same, as
+  a new pairing is; its journal stays.
 - A stop (SIGTERM) or a cancelled `Service.run()` waits up to
   `ROTATION_STOP_WAIT_S` (8 s, under dinit's and Docker's 10 s stop timeout)
   for a rotation under way; past it the service stops anyway, with the saved
@@ -203,7 +209,7 @@ two in a row end the pairing. So:
   the old access token is refused.
 - A 401 for a refresh token the journal names (a rotation of it was cut
   short) unpairs as any refusal does, but leaves a note of it, the device's
-  id alone (`.pairing.held`, `config.hold_pairing()`; a note that can't be
+  id alone (`.pairing.held`, `config.reject(hold=True)`; a note that can't be
   written doesn't stop the unpair), and `musegadget info` says to set up
   again. Any other 401 is a revocation, as
   before. A new pairing or an unpair removes the record.
@@ -249,7 +255,8 @@ never has a command's parameters, output or error message.
   environment accepts any, for development only.
 - The Android app writes `negotiatedMtu - 3` bytes with no cap, and Android
   rejects writes over 512 bytes. BlueZ must have `[GATT] ExchangeMTU = 256` in
-  `/etc/bluetooth/main.conf`; the installer sets it. Symptom if it's missing:
+  `/etc/bluetooth/main.conf`; the installer sets it unless run with
+  `--no-bluez-config`. Symptom if it's missing:
   pairing works up to Wi-Fi, then "Couldn't connect" in the app.
 - Answer plaintext `get_device_info` at any time. Android re-sends it when it
   restarts a handshake on the same connection.
@@ -310,7 +317,19 @@ never has a command's parameters, output or error message.
   machine stayed up, the next run sends one `link.error_report` once it has
   registered (`../protocols/ERROR_REPORT.md`). It names the exception's type
   and where it was raised, never its message. `MUSEGADGET_ERROR_REPORT=0` in
-  the service's environment turns it off.
+  the service's environment turns it off. The run record waits at most
+  `error_report.RECORD_LOCK_WAIT_S` (2 s) for the pairing's lock, so a
+  cleanup stalled on a hung mount never holds up the service's start or stop.
+  Past it, the record is neither read nor saved: read without the lock, a new
+  pairing could sweep it between the read and the save, and the last owner's
+  report would come back for the new owner. What the run couldn't do waits for
+  its next transaction that gets the lock: a start leaves the record as the
+  last run left it, for the run's next session (`pending_message()`, which
+  never waits) or the next start to report, and a report sent goes then and is
+  not sent again meanwhile. A stop or crash that can't get the lock leaves the
+  record as it is: the next start reports a run that had taken the record up as
+  an unclean exit (a crash's detail is lost), and a report sent but still saved
+  goes once more.
 - Register as `platform: "linux"` and `device_family: "gadget"`, with
   `model_id` and `metadata.model_name` from the `DeviceDescription`
   (`../protocols/DEVICE.md`). Every device built with this SDK registers
@@ -583,7 +602,8 @@ run_command=...)` is one encrypted session with a Muse VM.
   Muse sent starts; when it returns false the send raises `ConnectionError`
   and nothing goes, and the command doesn't run. `Service` and `voice-call`
   pass `config.pairing_is()` for the pairing they started with, so nothing
-  reaches the Muse of a pairing that was removed or replaced, and none of its
+  reaches the Muse of a pairing that was removed or replaced, or that the Muse
+  removed (its mark, read through `config.pairing_state()`), and none of its
   commands runs, not even one that was waiting for the lock, a slot or a
   worker. `owned()` asks it; what sends outside the session (a video call's
   media) asks that before each send.
@@ -760,7 +780,27 @@ run_command=...)` is one encrypted session with a Muse VM.
   half-duplex mic gate stays shut and the end-of-call drain waits, and that
   audio counts as activity for the idle timeout until it has played, unless
   the output takes none of it for as long as its room takes to play plus a
-  frame (it has stalled).
+  frame (it has stalled). An output whose device still plays audio after
+  neither count includes it (a sound card's own buffer) says for how long, as a
+  real `output_latency` in seconds; `LiveAudio` reports PortAudio's output
+  latency, which `MUSEGADGET_PA_LATENCY` sets. The half-duplex mic gate, the
+  end-of-call drain and a video call's mic gate wait that much longer. A flush
+  (a barge-in) can't discard that buffer: audible audio the device already
+  took keeps the mic gate shut until it has played, plus the settle. The drain
+  goes by what a declared output holds at each look, not by what it held when
+  playback wrote it, so a device that starts late keeps its tail, and an output
+  that holds nothing keeps the drain only while its device may still play what
+  it took (its `output_latency`). A video call's mic gate also waits for what
+  a `write()` count says is queued ahead of the audible frame, and a write the
+  output refuses (its queue full) doesn't shorten that. A device whose
+  microphone delivers its capture late says by how much, as a real
+  `input_latency` in seconds on the same object
+  (`LiveAudio` reports PortAudio's input latency): the speaker's echo arrives
+  that much after it played, so both calls' mic gates stay shut that much
+  longer again. Each latency counts at most `MAX_DEVICE_LATENCY` (2 s);
+  anything but a positive real counts as none.
+  `MUSEGADGET_PLAYBACK_QUEUE_FRAMES` sets `LiveAudio`'s `queue_bytes`, 8 to 125
+  frames (the 5 s playback bound).
 
 ## Say Muse, never Hatch
 

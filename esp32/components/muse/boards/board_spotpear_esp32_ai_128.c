@@ -61,7 +61,6 @@ static muse_gpio_button_t s_talk;
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, GPIO_NUM_0), TAG, "boot button");
-    s_talk.pressed = gpio_get_level(GPIO_NUM_0) == 0;
     return ESP_OK;
 }
 

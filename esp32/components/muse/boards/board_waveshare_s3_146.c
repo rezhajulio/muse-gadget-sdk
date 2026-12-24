@@ -275,11 +275,7 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(tca_reset_pulse(EXIO_TOUCH_RST_BIT), TAG, "touch reset");
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "boot button");
-    /* BOOT is held at flashing time, and PWR while switching on from the
-     * battery; don't count a held button as a press. */
-    s_boot.pressed = gpio_get_level(GPIO_NUM_0) == 0;
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_pwr, PWR_GPIO), TAG, "power button");
-    s_pwr.pressed = gpio_get_level(PWR_GPIO) == 0;
 
     const adc_oneshot_unit_init_cfg_t adc_cfg = { .unit_id = ADC_UNIT_1 };
     ESP_RETURN_ON_ERROR(adc_oneshot_new_unit(&adc_cfg, &s_adc), TAG, "adc");

@@ -1388,17 +1388,17 @@ static void scenario_delayed_disconnect(void) {
     h_boot(false);
     h_connect();
     int terminated = h_terminated;
-    ble_server_delayed_disconnect(100);
+    ble_server_delayed_disconnect(ble_server_link(), 100);
     CHECK(h_terminated == terminated + 1, "the link it was asked for stayed up");
     h_reconnect();
     terminated = h_terminated;
     h_during_delay = h_reconnect;   /* that link drops and a new phone connects within the 100 ms */
-    ble_server_delayed_disconnect(100);
+    ble_server_delayed_disconnect(ble_server_link(), 100);
     CHECK(h_during_delay == NULL, "no delay ran");
     CHECK(h_terminated == terminated, "the phone that connected since was dropped");
     h_disconnect();
     terminated = h_terminated;
-    ble_server_delayed_disconnect(100);   /* no link up: nothing to drop, now or for the next one */
+    ble_server_delayed_disconnect(ble_server_link(), 100);   /* no link up: nothing to drop, now or for the next one */
     h_connect();
     CHECK(h_terminated == terminated, "a link that connected after the ask was dropped");
 }
@@ -1567,7 +1567,7 @@ static void scenario_post_vs_shutdown(void) {
 
     /* The drop's task has decided to post, and the stack stops before its event goes out. */
     h_hold_tasks = true;
-    ble_server_delayed_disconnect(300);
+    ble_server_delayed_disconnect(ble_server_link(), 300);
     atomic_fetch_add(&h_ticks, 300);
     h_after_posted_give = h_power_off;
     h_run_held();
@@ -1579,7 +1579,7 @@ static void scenario_post_vs_shutdown(void) {
     h_restart();
     h_connect();
     h_hold_tasks = true;
-    ble_server_delayed_disconnect(300);
+    ble_server_delayed_disconnect(ble_server_link(), 300);
     atomic_fetch_add(&h_ticks, 300);
     h_on_post = h_stop_from_another_task;
     h_run_held();
@@ -1600,7 +1600,7 @@ static void scenario_post_vs_shutdown(void) {
     h_restart();
     h_connect();
     h_hold_tasks = true;
-    ble_server_delayed_disconnect(300);
+    ble_server_delayed_disconnect(ble_server_link(), 300);
     atomic_fetch_add(&h_ticks, 300);
     int posts = atomic_load(&h_posts), terminated = h_terminated;
     h_during_delay = h_run_held;   /* the stop's wait for its terminate: the drop's task wakes */
@@ -1619,7 +1619,7 @@ static void scenario_post_vs_shutdown(void) {
     terminated = h_terminated;
     int tasks = h_dc_tasks;
     TickType_t first = xTaskGetTickCount();
-    ble_server_delayed_disconnect(300);
+    ble_server_delayed_disconnect(ble_server_link(), 300);
     CHECK(h_dc_tasks - tasks == 1 && h_terminated - terminated == 1 && h_terminated_at - first == 300,
           "after a restart: %d wait(s), %d drop(s), %u ms on", h_dc_tasks - tasks, h_terminated - terminated,
           (unsigned)(h_terminated_at - first));

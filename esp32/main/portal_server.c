@@ -67,6 +67,18 @@ static int64_t monotonic_ms(void) {
     return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
 }
 
+// Close only once the client has stopped sending: closing with request bytes still unread (a body sent after
+// headers that were already refused) makes TCP reset the connection, which can discard the reply unread.
+static void finish(int fd, char *buf, int64_t deadline) {
+    shutdown(fd, SHUT_WR);
+    for (;;) {
+        int64_t left = deadline - monotonic_ms();
+        if (left <= 0) return;
+        struct timeval t = {.tv_usec = (left < 500 ? left : 500) * 1000};
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t)) || recv(fd, buf, PORTAL_REQUEST_MAX, 0) <= 0) return;
+    }
+}
+
 static bool handle(int fd, char *buf, const char *page, const char *networks, const char *ticket, portal_join_t *join) {
     struct timeval t = {.tv_usec = 500000};
     if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t))) return false;
@@ -82,16 +94,19 @@ static bool handle(int fd, char *buf, const char *page, const char *networks, co
         ssize_t got = recv(fd, buf+used, PORTAL_REQUEST_MAX-used, 0);
         if (got <= 0 || monotonic_ms() >= deadline) return false;
         used += got;
-        switch (portal_parse(buf,used,ticket,join)) {
+        portal_action_t action = portal_parse(buf,used,ticket,join);
+        switch (action) {
         case WIRE_MORE: continue;
-        case WIRE_PAGE: reply(fd,"200 OK","text/html",page); return false;
-        case WIRE_NETWORKS: reply(fd,"200 OK","application/json",networks); return false;
-        case WIRE_JOIN: reply(fd,"202 Accepted","text/plain","Confirm on gadget"); return true;
+        case WIRE_PAGE: reply(fd,"200 OK","text/html",page); break;
+        case WIRE_NETWORKS: reply(fd,"200 OK","application/json",networks); break;
+        case WIRE_JOIN: reply(fd,"202 Accepted","text/plain","Confirm on gadget"); break;
         case WIRE_REDIRECT:
             reply(fd,"302 Found\r\nLocation: " PORTAL_ORIGIN "/","text/plain","Open " PORTAL_ORIGIN);
-            return false;
-        default: reply(fd,"400 Bad Request","text/plain","Check connection and details"); return false;
+            break;
+        default: reply(fd,"400 Bad Request","text/plain","Check connection and details"); break;
         }
+        finish(fd, buf, deadline);
+        return action == WIRE_JOIN;
     }
     return false;
 }

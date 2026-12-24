@@ -115,7 +115,6 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(write_reg(s_backlight, 0x0f, 0x55), TAG, "latch backlight");
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, GPIO_NUM_0), TAG, "U/B button");
-    s_talk.pressed = !gpio_get_level(GPIO_NUM_0);
     uint8_t reg = 0, inputs;
     ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_expander, &reg, 1, &inputs, 1, 50), TAG, "WAKE button");
     s_aux_down = !(inputs & WAKE_KEY);

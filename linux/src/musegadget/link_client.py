@@ -248,8 +248,12 @@ class LinkSession:
         app_id: str | None = None,
         register_device: bool = True,
         owner_guard: Callable[[], bool] | None = None,
+        on_unpaired: Callable[[], None] | None = None,
     ) -> None:
         self._url = noise_url(noise_host, vm_id, app_id)
+        # Called as soon as the Muse says it removed the device, before the
+        # session winds down (commands already admitted may still be queued).
+        self._on_unpaired = on_unpaired
         self._register_device = register_device
         # Whether the pairing this session runs with is still the saved one (Service, voice-call): asked under the send
         # lock right before anything is encrypted, and in the worker thread right before a command Muse sent starts.
@@ -911,6 +915,11 @@ class LinkSession:
         event = message.get("event")
         if event in ("link.unpaired", "node.unpaired"):
             log.warning("the Muse removed this device")
+            if self._on_unpaired is not None:
+                try:
+                    self._on_unpaired()
+                except Exception as exc:  # noqa: BLE001 - the session still ends as unpaired
+                    log.warning("couldn't act on the unpair at once (%s)", type(exc).__name__)
             return Outcome.UNPAIRED
         if message.get("method") == "link.invoke":
             task = asyncio.ensure_future(self._invoke(message))

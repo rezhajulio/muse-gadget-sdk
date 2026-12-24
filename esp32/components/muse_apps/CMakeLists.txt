@@ -25,7 +25,7 @@ if(CONFIG_MUSE_WASM_APPS)
         "muse_apps_tjpgd.c")   # LVGL's TJpgDec under private names, for ui.c's JPEG images
     # The installed apps (store, catalog), the gadget's own files (flash) and
     # the launcher (launcher, icons) beside the API's modules.
-    foreach(module ui text lvgl lvgl_cb lvgl_draw canvas chat files dev store catalog launcher icons flash capabilities)
+    foreach(module ui text lvgl lvgl_cb lvgl_draw canvas chat files dev snd store catalog launcher icons flash capabilities)
         if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/muse_apps_${module}.c")
             list(APPEND srcs "muse_apps_${module}.c")
         endif()

@@ -54,6 +54,7 @@ static button_cb s_double_press_cb = NULL;
 static button_cb s_long_press_cb = NULL;
 static button_claim_cb s_confirm_claim = NULL;
 static uint32_t s_press_up_seq;   // the reported short press's last up poll (link_pairing_confirm_seq)
+static bool s_press_at_start;     // the reported short press was down at the task's first read
 static TaskHandle_t s_task;
 static volatile bool s_read_now;   // a prompt armed and couldn't read the button: the next read, at once, is its
 // The button's reads, one at a time (s_read_lock): the task's polls, and one as a prompt arms (button_read_now). Where
@@ -80,6 +81,11 @@ void button_set_confirm(button_claim_cb confirm) {
 uint32_t button_press_up_seq(void) {
     return s_press_up_seq;
 }
+
+bool button_press_held_at_start(void) {
+    return s_press_at_start;
+}
+
 
 void button_set_reader(button_read_cb read) {
     s_read = read;
@@ -144,6 +150,8 @@ static void button_task(void *arg) {
     bool update_press = false;   // this press was the update prompt's: it does nothing else
 #endif
     bool boot_press = false;
+    bool first_read = true;   // no read has succeeded yet
+    bool at_start = false;    // the current press was down at the first read
     int click_count = 0;
     int64_t last_release = 0;
 #if CONFIG_HOMEHUB_VOICE
@@ -175,6 +183,8 @@ static void button_task(void *arg) {
             read_wait();
             continue;
         }
+        bool this_first = first_read;   // this read is the task's first that worked
+        first_read = false;
 
 #if !CONFIG_MUSE_ENABLED
         // While an update over Bluetooth asks for its press (the light's confirm pattern, muse_local_press.h), a
@@ -200,6 +210,7 @@ static void button_task(void *arg) {
         if (pressed && !was_pressed) {
             press_start = esp_timer_get_time();
             press_up = up_seq;
+            at_start = this_first;
             fired = false;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_ENABLED
             // The gadget's own key, the button's real edge (never an injected one), opens a client's start_mic for
@@ -237,7 +248,10 @@ static void button_task(void *arg) {
                 // A click waiting for its double whose button was last seen up before a prompt armed, while this
                 // one's was seen up after: it was the prompt's and counts toward nothing, so this is a first click.
                 if (click_count > 0 && press_up != s_press_up_seq) click_count = 0;
-                if (click_count++ == 0) s_press_up_seq = press_up;
+                if (click_count++ == 0) {
+                    s_press_up_seq = press_up;
+                    s_press_at_start = at_start;
+                }
                 last_release = esp_timer_get_time();
             }
         }

@@ -18,6 +18,16 @@ For the Waveshare ESP32-P4 3.5, build in a separate directory using `sdkconfig.d
 
 The optional `devices/sdkconfig.muse-avatar-rendering` fragment enables avatar sync, pixel packs, white matting and software H.264 on a PSRAM-equipped S3/P4 UI board. CI builds that profile on the P4 3.5, S3 1.75C and S3 2.06, in addition to their normal profiles. It contains no token or personal asset and does not select pixel style. To use only pixels, keep the smaller two-option fragment above. The [S3 2.06 validation notes](avatar-validation-s3-206.md) explain its board-level PSRAM placement and bounded image-admission fixes.
 
+For the Waveshare ESP32-S3 Touch AMOLED 1.75C gadget profile, build the
+avatar-rendering variant with:
+
+```sh
+MUSE_AVATAR_RENDERING=1 tools/muse/board.sh build s3-gadget
+```
+
+This uses a separate build directory. The board profile enables Avatar Face;
+the rendering fragment enables Avatar Sync and Pixel Avatar.
+
 The native renderer/parser is `components/muse/muse_pixel_art.c`; the owner-bound cache/USB installer is `main/pixel_avatar.c`. The UI pins a model and its pose per render strip, so a concurrent asset/source change cannot free its palette or mix transforms halfway through a strip.
 
 ## Compile the current personal avatar
@@ -68,6 +78,48 @@ Ordered still frames use `--frame-ms` (default 100 ms).
 Each input file is at most 2 MiB. All action inputs together are at most 8 MiB. An action can have at most 30 frames and 30 seconds of timing. A pack can have at most 120 frames and 65,536 bytes. The default animation profile is 48 pixels. Reduce the profile, color count or frame count if the pack exceeds the limit. The ESP32 reads only the bounded indexed frame data. It does not decode animation source files.
 
 The existing `install` command validates and installs both pack versions. It requires the paired owner and current source key, then uses the existing serial transaction. The previous pack remains installed if validation or storage fails. Once firmware has the version 2 reader, each new pack installs as data and needs no rebuild.
+
+## Install a Local Pixel Pack
+
+Compile local images or animation clips with the SDK-root converter. This path
+does not read a My Muse image or contact a server:
+
+```sh
+python -m avatar_pixel compile-actions --output /private/local.mspix \
+  --profile 48 --colors 24 --action idle=idle.gif \
+  --action listening=listening.gif --action speaking=speaking.gif
+python tools/muse/pixel_avatar.py install --port PORT --source local \
+  /private/local.mspix
+```
+
+The converter creates an unbound content key when `--source-key` is omitted.
+The USB installer checks that the gadget is paired, reads an opaque key for its
+current pairing, binds the validated pack to that key, and installs it with the
+bounded transaction. The installer changes only the pack header key and its
+header CRC. It checks the pack again before transfer. Version 1 and version 2
+packs use the same parser, cache replacement, playback and default avatar
+fallback as the existing pack source.
+
+Open **Settings > Avatar > Source**. Select **Built-in**, **My Muse**, or
+**Local Pixel Pack**. Selecting **Local Pixel Pack** also turns the pixel
+appearance on. If the local pack is unavailable, the gadget shows the
+built-in avatar.
+
+Over USB, `pixel.source=local` selects the local pack. Use
+`pixel.source=avatar` to return to the previous Built-in or My Muse selection.
+Neither command changes the pixel appearance that `pixel.on` and `pixel.off`
+set.
+A local pack uses its own cache file and does not depend on
+My Muse, the avatar source setting, a network connection or a My Muse image.
+**Clear saved avatar** removes the local pack with the My Muse avatar, and so
+does unpairing.
+The gadget creates a random identifier for each completed pairing. It keeps
+that identifier across reboots and token refreshes. A new pairing gets a new
+identifier, so a pack from an earlier owner does not match. Wi-Fi and pairing
+settings are not changed by local pack installation.
+
+Use `--no-enable` to keep the current pixel appearance setting. The installer
+still selects `Local Pixel Pack` as the pack source.
 
 ## Device controls and diagnostics
 

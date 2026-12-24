@@ -79,13 +79,17 @@ bool mg_queue_submit(uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms, u
     return false;
 }
 
-/* What reached the client: Data bytes, and the Control messages in order. */
+/* What reached the client: Data bytes, and the Control messages in order. rx_full: the stack takes nothing. */
 static size_t rx_data;
 static uint8_t rx_ctl[64][8];
 static int rx_nctl;
+static bool rx_full;
 static bool op_notify(void *ctx, mg_ch_t ch, const uint8_t *d, size_t n)
 {
     (void)ctx;
+    if (rx_full) {
+        return false;
+    }
     if (ch == MG_CH_DATA) {
         rx_data += n;
     } else if (rx_nctl < 64) {
@@ -303,12 +307,14 @@ static void test_cut_keeps_earlier(int how)
 }
 
 /* The core drops a held press's turn without push-to-talk's cut: a failed proof (push-to-talk off, so the challenge
- * cuts nothing), or an earlier capture's staleness bound expiring while the press is held. Its button_down went with
- * the turn, so its release sends nothing: once a later proof matches, nothing of the press reaches the client, no lone
- * button_up. */
+ * cuts nothing), or the turn's own staleness bound. For that one, an earlier app capture's bound passes while the
+ * press records: only that capture goes, the turn records on (no bound of its own while it records); then the press's
+ * capture ends by itself with the key still down (the 30 s cap, the mic stalling), and the turn isn't released within
+ * 3 s of that end. Its button_down went with the turn, so its release sends nothing: once a later proof matches,
+ * nothing of the press reaches the client, no lone button_up. */
 static void test_held_dropped(int how)
 {
-    const char *const what = how ? "the staleness bound dropped it" : "a failed proof dropped it";
+    const char *const what = how ? "its own staleness bound dropped it" : "a failed proof dropped it";
     setup_ptt(how);
     if (how) {
         s_req.requested = true;
@@ -323,14 +329,27 @@ static void test_held_dropped(int how)
     CHECK(mg_proto_held_turn(&P), "held");
     if (how) {
         now_us += 3000000;   /* past the app capture's bound */
+        frames(3);           /* each frame's pump runs the bounds */
+        CHECK(mg_proto_held_turn(&P) && mg_proto_live(&P) && P.capq.proof_stale == 1 && !P.capq.stale_armed &&
+                  !P.capq.ht_stale_armed,
+              "the app capture's bound: only it went; the turn records on, with no bound of its own yet");
+        CHECK(end(true), "the press's capture ends by itself, the key still down: kept");
+        CHECK(mg_proto_held_turn(&P) && P.capq.ht_stale_armed, "held, its own bound from its end");
+        now_us = (int64_t)(P.capq.ht_stale_at - 1) * 1000;
+        mg_proto_capture_pump(&P);
+        CHECK(mg_proto_held_turn(&P) && P.capq.proof_stale == 1, "1 ms before its own bound: still held");
+        now_us += 1000;
         mg_proto_capture_pump(&P);
     } else {
         challenge();
         confirm_as(false);
     }
     CHECK(!mg_proto_held_turn(&P) && !mg_proto_live(&P), what);
+    CHECK(P.capq.proof_stale == (uint32_t)how * 2, "a stale discard counted once each (the app capture, the turn)");
     CHECK(!gesture(false), "its release: nothing");
-    end(true);
+    if (!how) {
+        end(true);
+    }
     challenge();
     confirm();
     mg_proto_capture_pump(&P);
@@ -339,16 +358,24 @@ static void test_held_dropped(int how)
     mg_proto_disconnect(&P);
 }
 
-/* An app capture waiting for the proof (its audio and stop_mic held, its staleness bound armed). */
-static uint32_t earlier_capture(void)
+/* An app capture, ended and kept, none of it out yet: its bytes waiting. */
+static uint32_t app_capture(void)
 {
     s_req.requested = true;
     mg_codec_format(mg_data_type_audio_sbc, &s_req.fmt);
     CHECK(begin(AITOY_ROUTE_BLE, true), "the app's capture begins");
     frames(5);
     CHECK(end(true), "the app's capture ends, kept");
-    CHECK(mg_proto_capture_pending(&P) && P.capq.stale_armed && rx_data == 0, "it waits for the proof");
+    CHECK(mg_proto_capture_pending(&P) && rx_data == 0, "none of it out yet");
     return mg_proto_capture_held(&P);
+}
+
+/* An app capture waiting for the proof (its audio and stop_mic held, its staleness bound armed). */
+static uint32_t earlier_capture(void)
+{
+    uint32_t n = app_capture();
+    CHECK(P.capq.stale_armed, "it waits for the proof, bounded");
+    return n;
 }
 
 static void set_ptt(bool on)
@@ -449,25 +476,95 @@ static void test_released_then_closed(void)
     mg_proto_disconnect(&P);
 }
 
-/* The held turn expires inside the press's own down: an earlier app capture's staleness bound comes due as the down
- * is queued, and the pump that queuing runs drops everything, the turn and the down with it. The press is then refused
- * at its admission (no capture opens) and its release goes nowhere: no lone button_up, then or after a proof. */
-static void test_expiry_inside_down(void)
+/* A staleness bound comes due inside a held press's own down (the pump queuing it runs). how 0: an earlier app
+ * capture's bound, at the first press's down: that pump takes only the app capture, the turn and the down queued inside
+ * it stay held; the press is admitted, and once the client is proven and ready it goes whole (down, audio, up,
+ * stop_mic), nothing of the app capture. how 1: the turn's own bound, at a second press's down joining a held turn
+ * whose end passed, an earlier app capture still draining in front of it (released, the stack full): the pump takes
+ * the turn and the down queued inside it, and leaves that capture; the press is refused at its admission (no capture
+ * opens) and its release goes nowhere: once the stack takes again the client gets the app capture whole and no gesture
+ * of either press (no lone button_up). */
+static void test_expiry_inside_down(int how)
 {
-    setup();
-    (void)earlier_capture();
+    setup_ptt(false);
+    if (how) {
+        challenge();
+        confirm();   /* proven, push-to-talk off: presses are held for it */
+        rx_full = true;
+    } else {
+        challenge();   /* the app proving itself: push-to-talk waits for the proof */
+    }
+    uint32_t earlier = how ? app_capture() : earlier_capture();
+    CHECK(how ? !P.capq.stale_armed : P.capq.stale_armed, "the app capture: draining (proven), or held and bounded");
     CHECK(route(false) == AITOY_ROUTE_HELD && mg_voice_held_begin(), "a press: its held turn");
-    now_us += 3100000;   /* the app capture's bound is past: the next pump drops it all */
+    if (how) {
+        CHECK(gesture(true) && begin(AITOY_ROUTE_HELD, false), "its down, its capture");
+        frames(3);
+        CHECK(gesture(false) && end(true) && mg_proto_held_turn(&P) && P.capq.ht_stale_armed,
+              "its end: held, its own bound armed");
+        CHECK(route(false) == AITOY_ROUTE_HELD && !mg_voice_held_begin(), "a second press joins the held turn");
+        now_us = (int64_t)P.capq.ht_stale_at * 1000;   /* the turn's own bound: due at the down */
+    } else {
+        now_us += 3100000;   /* the app capture's bound is past: the down's pump takes it */
+    }
+    uint32_t nctl = P.capq.nctl;
     CHECK(gesture(true), "its down, taken");
-    CHECK(!mg_proto_held_turn(&P) && !mg_proto_capture_pending(&P) && P.capq.proof_stale == 1,
-          "the down's own pump expired the turn, the down with it");
-    CHECK(!begin(AITOY_ROUTE_HELD, false) && !mg_proto_live(&P), "refused: no capture opened");
-    CHECK(!gesture(false), "its release: nothing");
-    end(false);
+    if (how) {
+        CHECK(nctl < MG_CAPQ_CTL_MAX && !mg_proto_held_turn(&P) && P.capq.proof_stale == 1 && P.capq.nctl > 0 &&
+                  mg_proto_capture_held(&P) == earlier,
+              "the down's own pump expired the turn, the down with it; the app capture still waits in front");
+        CHECK(!begin(AITOY_ROUTE_HELD, false) && !mg_proto_live(&P), "refused: no capture opened");
+        CHECK(!gesture(false), "its release: nothing");
+        end(false);
+        rx_full = false;
+        mg_proto_capture_pump(&P);
+        CHECK(rx_data == earlier && rx_count(mg_command_stop_mic, -1) == 1 && rx_count(mg_command_gesture, -1) == 0,
+              "the stack takes again: the app capture whole, nothing of either press, no lone button_up");
+    } else {
+        CHECK(mg_proto_held_turn(&P) && !P.capq.stale_armed && P.capq.proof_stale == 1 && P.capq.nctl == 1 &&
+                  mg_proto_capture_pending(&P),
+              "the down's own pump took only the app capture; the turn and the down inside it stay held");
+        CHECK(begin(AITOY_ROUTE_HELD, false), "the press: admitted, inside its held turn");
+        frames(3);
+        CHECK(gesture(false) && end(true) && mg_proto_held_turn(&P), "its release and end: held with it");
+        uint32_t turn = mg_proto_capture_held(&P);
+        set_ptt(true);   /* on once the proof matches */
+        confirm();
+        mg_proto_capture_pump(&P);
+        CHECK(!mg_proto_held_turn(&P) && rx_data == turn && rx_count(mg_command_gesture, mg_gesture_button_down) == 1 &&
+                  rx_count(mg_command_gesture, mg_gesture_button_up) == 1 && rx_count(mg_command_gesture, -1) == 2 &&
+                  rx_count(mg_command_stop_mic, -1) == 1,
+              "proven and ready: the press goes whole, nothing of the app capture");
+    }
+    mg_proto_disconnect(&P);
+}
+
+/* A challenge between a held press's down and its capture (the connect burst: the app proving itself, push-to-talk
+ * not on yet, so it cuts nothing): the press isn't a turn yet, so the challenge bounds nothing of it. With no clip
+ * queue on this board the turn records on, whole, past 3 s from the challenge (no bound of its own while it records);
+ * its own starts at its end. The client proven and ready after it, the press goes whole: its down, its audio, its up
+ * and stop_mic. */
+static void test_challenge_before_capture(void)
+{
+    setup_ptt(false);
+    CHECK(route(false) == AITOY_ROUTE_HELD && mg_voice_held_begin() && gesture(true),
+          "a press: its held turn, its down");
     challenge();
+    CHECK(mg_proto_held_turn(&P) && !P.capq.ht_stale_armed, "the challenge: no bound for a press not yet a turn");
+    CHECK(begin(AITOY_ROUTE_HELD, false), "its capture opens (nothing cut)");
+    frames(320);   /* 3.2 s past the challenge */
+    CHECK(mg_proto_held_turn(&P) && mg_proto_live(&P) && !P.capq.ht_stale_armed && P.capq.proof_stale == 0,
+          "still recording, held whole, no bound of its own");
+    CHECK(gesture(false) && end(true) && mg_proto_held_turn(&P) && P.capq.ht_stale_armed,
+          "its release and end: kept, its own bound from its end");
+    uint32_t turn = mg_proto_capture_held(&P);
+    set_ptt(true);   /* on once the proof matches */
     confirm();
     mg_proto_capture_pump(&P);
-    CHECK(rx_count(mg_command_gesture, -1) == 0 && rx_data == 0, "a later proof: nothing of the press");
+    CHECK(!mg_proto_held_turn(&P) && rx_data == turn && rx_count(mg_command_gesture, mg_gesture_button_down) == 1 &&
+              rx_count(mg_command_gesture, mg_gesture_button_up) == 1 && rx_count(mg_command_stop_mic, -1) == 1 &&
+              P.capq.proof_stale == 0,
+          "proven and ready: the press goes whole");
     mg_proto_disconnect(&P);
 }
 
@@ -547,22 +644,27 @@ static void test_new_link_mid_press(bool opened)
     mg_proto_disconnect(&P);
 }
 
-/* Twelve controls waiting (the queue full) as a held press's down comes, with an earlier capture's staleness bound due:
- * the core pumps before it queues the down, that pump expires the turn, and the down then goes live (queued after
- * the reset). The press counts its down live: its capture opens, its release goes, and once the proof matches the
- * client gets both, no lone button_down. */
+/* Twelve controls waiting (the queue full, all inside a held turn whose press has ended) as a second press's down
+ * comes, past that turn's own staleness bound, the client not proven yet: the core pumps before it queues the down,
+ * that pump expires the turn (its press and the controls queued in it), and the down then goes live, queued for the
+ * proof outside it. The press counts its down live: its capture opens, its release goes, and once the proof matches
+ * the client gets both, nothing of the expired turn, no lone button_down. */
 static void test_full_queue_down(void)
 {
     setup();
-    (void)earlier_capture();
     CHECK(route(false) == AITOY_ROUTE_HELD && mg_voice_held_begin(), "a press: its held turn");
+    CHECK(gesture(true) && begin(AITOY_ROUTE_HELD, false), "its down, its capture");
+    frames(3);
+    CHECK(gesture(false) && end(true) && mg_proto_held_turn(&P) && P.capq.ht_stale_armed && !P.capq.stale_armed,
+          "its end: held, its own bound armed (nothing in front)");
     while (P.capq.nctl < MG_CAPQ_CTL_MAX) {
         if (!mg_proto_gesture(&P, mg_gesture_button_up)) {   /* fillers: held, they go with the turn */
             break;
         }
     }
     CHECK(P.capq.nctl == MG_CAPQ_CTL_MAX, "twelve controls waiting");
-    now_us += 3100000;   /* the earlier capture's bound is past */
+    CHECK(route(false) == AITOY_ROUTE_HELD && !mg_voice_held_begin(), "a second press joins the held turn");
+    now_us = (int64_t)(P.capq.ht_stale_at + 100) * 1000;   /* past the turn's own bound */
     CHECK(gesture(true), "its down, taken");
     CHECK(!mg_proto_held_turn(&P) && P.capq.nctl == 1 && P.capq.proof_stale == 1,
           "the pump before it expired the turn; the down waits live");
@@ -579,12 +681,12 @@ static void test_full_queue_down(void)
     mg_proto_disconnect(&P);
 }
 
-/* The bound comes due right at the press's down with twelve controls waiting: a second press joining a held turn whose
- * end passed, the client proven, push-to-talk off; time passes inside the call (every clock read 1 ms on). The
- * protocol's clock is latched for the down's check and call, so both see one instant: with the bound one past it,
- * nothing expires and the down, behind twelve held controls, isn't taken (no button_down, no button_up); with the bound
- * at it, the turn expires before the down is queued, the down goes out at once and its button_up follows. Either way a
- * pair, and the latch is released after the call. */
+/* The held turn's own bound (3 s after its end) comes due right at the press's down with twelve controls waiting: a
+ * second press joining a held turn whose end passed, the client proven, push-to-talk off; time passes inside the call
+ * (every clock read 1 ms on). The protocol's clock is latched for the down's check and call, so both see one instant:
+ * with the bound one past it, nothing expires and the down, behind twelve held controls, isn't taken (no button_down,
+ * no button_up); with the bound at it, the turn expires before the down is queued, the down goes out at once and its
+ * button_up follows. Either way a pair, and the latch is released after the call. */
 static void test_full_queue_down_latched(bool at)
 {
     setup_ptt(false);
@@ -592,7 +694,8 @@ static void test_full_queue_down_latched(bool at)
     confirm();
     CHECK(route(false) == AITOY_ROUTE_HELD && mg_voice_held_begin(), "a press: held (push-to-talk off)");
     CHECK(gesture(true) && begin(AITOY_ROUTE_HELD, false), "its down, its capture");
-    CHECK(gesture(false) && end(true) && mg_proto_held_turn(&P) && P.capq.stale_armed, "its end: held, bounded");
+    CHECK(gesture(false) && end(true) && mg_proto_held_turn(&P) && P.capq.ht_stale_armed && !P.capq.stale_armed,
+          "its end: held, its own bound armed (nothing in front)");
     CHECK(route(false) == AITOY_ROUTE_HELD && !mg_voice_held_begin(), "a second press joins the held turn");
     while (P.capq.nctl < MG_CAPQ_CTL_MAX) {
         if (!mg_proto_gesture(&P, mg_gesture_button_up)) {   /* fillers: held, they go with the turn */
@@ -601,7 +704,7 @@ static void test_full_queue_down_latched(bool at)
     }
     CHECK(P.capq.nctl == MG_CAPQ_CTL_MAX, "twelve controls waiting");
     /* the down's clock reading: at the bound, or 1 ms before it */
-    now_us = (int64_t)(P.capq.stale_at - (at ? 0 : 1)) * 1000;
+    now_us = (int64_t)(P.capq.ht_stale_at - (at ? 0 : 1)) * 1000;
     rx_data = 0, rx_nctl = 0;
     tick = true;
     bool down = gesture(true);
@@ -705,7 +808,9 @@ int main(void)
     test_cut_before_begin(2);
     test_failed_proof_before_begin();
     test_released_then_closed();
-    test_expiry_inside_down();
+    test_expiry_inside_down(0);
+    test_expiry_inside_down(1);
+    test_challenge_before_capture();
     test_new_link();
     test_new_link_mid_press(false);
     test_new_link_mid_press(true);

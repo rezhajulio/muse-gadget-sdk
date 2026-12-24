@@ -108,6 +108,22 @@ command checks that key and uses the existing serial transaction for both v1
 and v2 packs. The v2 reader must exist in firmware. After that, each new pack
 installs as data and needs no firmware rebuild.
 
+To make a Local Pixel Pack, compile local images or clips without
+`--source-key`, then install with `--source local`:
+
+```sh
+python -m avatar_pixel compile-actions --output /private/local.mspix \
+  --action idle=idle.gif --action speaking=speaking.webp
+python tools/muse/pixel_avatar.py install --port PORT --source local \
+  /private/local.mspix
+```
+
+The USB installer requires a paired gadget. It reads the pairing's opaque key,
+binds the pack header to that key, validates the result, and uses the existing
+bounded transaction. This path does not read or fetch a My Muse image. The
+pairing key remains stable through reboot and token refresh. A new pairing
+receives a new key.
+
 ## Image processing / generic runtime data
 
 - The v1 image compiler accepts static single-frame PNG, JPEG and WebP. It

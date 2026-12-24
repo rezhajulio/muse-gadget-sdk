@@ -174,6 +174,32 @@ menu "ESP32 Device SDK"
             Only wakes the board (from 0 to 21: it must be an RTC GPIO). The
             E1002's left white button.
 
+    config HOMEHUB_DAILY_WAKE_REFRESH
+        bool "Setup button tap asks Muse to resend today's image"
+        default n
+        depends on HOMEHUB_DAEMON_REQUESTS
+        help
+            A tap of the setup button (the E1002's green one), or the press
+            that woke the board, sends Muse
+            CONFIG_HOMEHUB_DAILY_WAKE_REFRESH_PROMPT through its chat (POST
+            /chat/stream, the request the picture test sends) once it's
+            connected (up to 10 minutes), then waits up to 10 minutes from
+            that send for the image and sleeps a minute after it's drawn,
+            or once the button's own time
+            (CONFIG_HOMEHUB_DAILY_WAKE_BUTTON_AWAKE_S) is up if that's later.
+            One request per press, never sent twice; one refused or that
+            couldn't be sent ends the wait, and a tap asks again. The
+            reterminal-e1002-daily profile turns it on.
+
+    config HOMEHUB_DAILY_WAKE_REFRESH_PROMPT
+        string "What the setup button's tap asks Muse"
+        depends on HOMEHUB_DAILY_WAKE_REFRESH
+        default "Please send today's morning update to the display on this gadget again now, even if you already sent it today: it may have restarted or missed it."
+        help
+            Sent to Muse's chat with the gadget's name, in any language
+            (UTF-8). At most 400 bytes: a longer one isn't sent, and the log
+            says so.
+
     endif
 
     config HOMEHUB_WIFI_SSID

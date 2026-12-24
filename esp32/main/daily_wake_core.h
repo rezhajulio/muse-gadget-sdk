@@ -65,6 +65,7 @@ typedef struct {
     int early_max_s;           // a scheduled wake this far before the window waits through it
     int button_awake_s;        // a button wake, a restart, or a press while awake
     int after_draw_s;          // after the image a wake was waiting for is drawn
+    int refresh_wait_s;        // a refresh request: how long to wait for Muse's image
     int after_command_s;       // after Muse sends any command
     int schedule_fallback_s;   // a scheduled wake with no wall clock
     int near_window_s;         // a window opening this soon is waited for awake (a shorter sleep can't be set)
@@ -82,6 +83,8 @@ typedef struct {
     int64_t draw_ms;           // uptime (ms) of a draw made before the server's Date set the clock, 0 none
     bool want_draw;            // a draw ends the window's wait early
     bool synced;               // the server's Date has set the clock this wake (before, a retained one may drift)
+    int64_t send_until_ms;     // uptime (ms): a refresh request not yet sent keeps the board up until then (draws don't end it)
+    int64_t refresh_until_ms;  // uptime (ms): a refresh request waits for its image until then (any draw ends it)
 } dw_awake_t;
 
 // A button's debounced level. Start with since_ms = -1 and down = the level
@@ -104,6 +107,17 @@ void dw_awake_begin(dw_awake_t *a, const dw_policy_t *p, dw_wake_t why, int64_t 
                     bool clock_known, time_t last_draw);
 // A button press while awake: button_awake_s more, whatever the window does.
 void dw_awake_press(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms);
+// The refresh's image was drawn at uptime `drawn_ms` (dw_refresh_drawn() or
+// DW_REFRESH_DONE said so, with dw_refresh_t's drawn_ms): a minute from then.
+void dw_awake_refresh_drawn(dw_awake_t *a, const dw_policy_t *p, int64_t drawn_ms);
+// No image is coming for the refresh: its waits end (a button's time stays).
+void dw_awake_refresh_dropped(dw_awake_t *a);
+// A refresh request (CONFIG_HOMEHUB_DAILY_WAKE_REFRESH): a press that also
+// stays up to refresh_wait_s to send it (draws don't end that).
+void dw_awake_refresh(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms);
+// The request went out (the tunnel was up at last): up to refresh_wait_s from
+// now for its image.
+void dw_awake_refresh_sent(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms);
 // A command from Muse: it is using the board, so stay a little longer.
 void dw_awake_command(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms);
 // An image drawn at `wall` (0 if the clock isn't known): if the wake was
@@ -159,6 +173,85 @@ void dw_draw_replaced(dw_draw_t *d);
 // The image's refresh finished: 1 shown, -1 the refresh failed, 0 nothing to
 // count (no refresh, or the status screen interrupted it). Starts afresh.
 int dw_draw_finish(dw_draw_t *d, bool refreshed, bool ok);
+
+// The chat request a refresh sends Muse (POST /chat/stream): `prompt` plus
+// the gadget's name, as JSON, the shape of the picture test's
+// (session_image_core.c), with the node id exactly as stored (escaped). 0 if
+// it doesn't fit, the prompt is longer than DW_REFRESH_PROMPT_MAX, or the
+// node id is empty or longer than DW_NODE_ID_MAX. The node id and the
+// prompt are JSON-escaped, never rewritten (don't clean a node id first: it
+// would name another gadget); the gadget's name, only a label in the
+// message, keeps letters, digits, '-', '_' and spaces.
+size_t dw_refresh_body(char *out, size_t cap, const char *prompt, const char *gadget_name, const char *node_id);
+// The longest prompt dw_refresh_body() sends, in bytes.
+#define DW_REFRESH_PROMPT_MAX 400
+// The longest node id it sends: a longer one sends nothing (never cut).
+#define DW_NODE_ID_MAX 64
+
+// A refresh request, one per press, never sent twice: a second could make a
+// second image. Refused (4xx, or a BLE session that never came,
+// DW_REQ_NO_SESSION) ends its wait; any other answer, a 5xx or a break after it
+// went out included, waits for the image. A press asks again.
+#define DW_REQ_NO_SESSION (-3)   // NOISE_CTRL_REQ_NO_SESSION
+typedef enum { DW_REFRESH_TAKEN, DW_REFRESH_GIVE_UP, DW_REFRESH_STALE } dw_refresh_answer_t;
+dw_refresh_answer_t dw_refresh_answer(int status);
+
+typedef struct {
+    uint32_t press;         // presses so far this boot; the latest is the one that counts (0 none)
+    bool woke_by_press;     // the press that woke the board was the first
+    bool pending;           // its request waits to be sent
+    bool sending;           // being sent now (claimed)
+    bool sent;              // it went out
+    bool done;              // its image came, it was refused, or it can't be sent
+    uint64_t sent_order;    // when it went out, on the caller's count of sends and download starts
+    int64_t expires_ms;     // uptime: unsent, given up then; sent, its image's wait ends then
+} dw_refresh_t;
+void dw_refresh_init(dw_refresh_t *r, const dw_policy_t *p, bool woke_by_press, int64_t now_ms);
+// A tap (the button task's short press): DW_TAP_WAKE_PRESS for the release of
+// the press that woke the board (`held_at_start`, button_press_held_at_start());
+// DW_TAP_ASKED while Muse has the request and its image hasn't come (no
+// second); else DW_TAP_NEW, a request to send (a new one, or the unsent one
+// with its wait renewed).
+typedef enum { DW_TAP_NEW, DW_TAP_ASKED, DW_TAP_WAKE_PRESS } dw_tap_t;
+dw_tap_t dw_refresh_tap(dw_refresh_t *r, const dw_policy_t *p, bool held_at_start, int64_t now_ms);
+// The press whose request to send now (0 none), taken off the queue: one not
+// sent in its wait isn't sent later.
+uint32_t dw_refresh_claim(dw_refresh_t *r, int64_t now_ms);
+typedef enum {
+    DW_SEND_LATER,    // no session or node id yet: queued again
+    DW_SEND_QUEUED,   // it went out
+    DW_SEND_FAILED,   // it couldn't be opened or queued
+    DW_SEND_NEVER,    // it can never be sent as it is
+} dw_send_t;
+// DW_SENT_FIRST: it went out (the image's wait starts); DW_SENT_GIVE_UP: it
+// couldn't (no image coming); else DW_SENT_NONE. `order`: the send's place
+// among download starts (dw_refresh_drawn()).
+typedef enum { DW_SENT_NONE, DW_SENT_FIRST, DW_SENT_GIVE_UP } dw_sent_t;
+dw_sent_t dw_refresh_sent(dw_refresh_t *r, const dw_policy_t *p, uint32_t press, dw_send_t result, int64_t now_ms,
+                          uint64_t order);
+// Muse's answer to `press`'s request: DW_REFRESH_STALE if a newer press has
+// come or it's done; else dw_refresh_answer()'s.
+dw_refresh_answer_t dw_refresh_on_answer(dw_refresh_t *r, uint32_t press, int status);
+// An image whose download began at `began_order` was drawn: true if it began
+// after the request went out (its image: done). Any image Muse draws then
+// answers it: the request asks for today's image.
+bool dw_refresh_drawn(dw_refresh_t *r, uint64_t began_order);
+
+// The request on the wire, one at a time: its generation (the callback's
+// context, so a late callback from an earlier one is ignored), whether it's
+// open, and its first final answer. Kept under one lock by the caller.
+typedef struct {
+    uint32_t gen;
+    uint32_t press;
+    uint32_t answered_gen;
+    int status;   // its first final answer (a 1xx isn't), 0 none yet
+    bool open;
+} dw_chat_t;
+uint32_t dw_chat_start(dw_chat_t *c, uint32_t press);
+void dw_chat_event(dw_chat_t *c, uint32_t gen, int status, bool end);
+// Request `gen` was cancelled (its callback may not come): closed, ignored.
+void dw_chat_closed(dw_chat_t *c, uint32_t gen);
+bool dw_chat_answer(dw_chat_t *c, uint32_t *press, int *status);
 
 #ifdef __cplusplus
 }
