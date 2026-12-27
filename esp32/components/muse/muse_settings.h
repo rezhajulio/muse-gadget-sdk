@@ -119,6 +119,12 @@ int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */
 int muse_settings_brightness(void);     /* muse_settings_brightness_min()..100 */
 int muse_settings_sleep_s(void);        /* 0 = never */
 #if CONFIG_MUSE_MOTION_GESTURES
+#if CONFIG_MUSE_SCREEN_ROTATION
+int muse_settings_orientation(void);
+void muse_settings_set_orientation(int mode);
+int muse_settings_upright(void);
+void muse_settings_set_upright(int edge);
+#endif
 bool muse_settings_lift_wake(void);
 bool muse_settings_face_down_quiet(void);
 void muse_settings_set_lift_wake(bool on);

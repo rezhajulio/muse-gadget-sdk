@@ -220,9 +220,18 @@ outages, which Muse reads with `device.health`. After a silent drop, the device
 checks the internet by opening a TCP connection to 1.1.1.1 (then 8.8.8.8) on
 port 443; it sends no data.
 
+## Automatic display orientation
+
+On the Waveshare S3-175C and S3-18 (upright and upside down only), enable
+`CONFIG_MUSE_MOTION_GESTURES` and `CONFIG_MUSE_SCREEN_ROTATION` in a build
+without video for **Display → Orientation**. Auto waits for half a second of stable tilt. Hold the screen
+upright and tap **Set upright** to calibrate. A fixed angle stops automatic
+rotation. The button hints follow the physical buttons. Lift to wake and
+face-down quiet remain separate settings.
+
 ## Wi-Fi setup from a phone
 
-On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
+On the Waveshare S3-18, S3-175 and S3-175C, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
 [add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
 Confirm the network name on the gadget before joining. The on-screen
 keyboard remains available.
@@ -316,6 +325,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | ESP32-C5 DevKitC-1 | Status light and button | `idf.py build` |
 | ESP32-C6 devkit without PSRAM | Status light and button | `tools/board.sh c6-nopsram build` |
 | Espressif ESP32-S3-DevKitC-1 | Status light and button | `tools/board.sh espressif-s3-devkitc-1 build` |
+| ESP32-S3 N16R8 dev board + INMP441 | Status light, push-to-talk voice notes (no speaker), opt-in "Hey Muse" wake word | `tools/board.sh esp32-s3-n16r8-inmp441 build` |
 | ideaspark ESP32 with 1.9" display | Status on screen, images | `tools/board.sh ideaspark build` |
 | [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](devices/olighker-esp32-aio-01-epd420-4c-muse.md) | Four-color e-paper status and images | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |
 | Waveshare ESP32-C6-LCD-1.47 | Status on screen, images | `tools/board.sh waveshare-c6-lcd-147 build` |
@@ -358,6 +368,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
 | M5Stack Cardputer v1.1 (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
+| M5Stack Atom VoiceS3R | Headless UI, front-button live calls and voice notes | `tools/muse/board.sh build voices3r` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
@@ -529,6 +540,16 @@ include it. While listening, the microphone stays powered when the screen
 sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
+
+Muse answers a voice note in text, so a wake-word note gets captions in
+silence. To have Muse answer aloud, add `MUSE_CALLS=1`
+(`MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`): the
+build adds live voice calls and "Hey Muse" starts a hands-free call, in which
+Muse speaks, in place of a note. The call starts at the wake rather than once
+speech follows it, so a false wake streams the microphone to Muse until the
+call ends: after the idle limit in a quiet room, up to the length limit while
+speech keeps it going. Turning listening off hangs the call up. It's off in
+every board overlay.
 
 On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
 and listening is turned on over USB: the web flasher's Device settings, or
@@ -733,7 +754,6 @@ their upstream licenses:
 
 - [`components/minimp3/include/minimp3.h`](components/minimp3), the MP3
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
-  One table row is ours: [`components/minimp3/README.md`](components/minimp3/README.md) says which.
 - [`components/muse/muse_icons_gen.h`](components/muse/muse_icons_gen.h), the
   Muse Gadgets standard icons (Call, Speaker, mic and the rest), are Google's
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
@@ -825,7 +845,7 @@ their upstream licenses:
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see
   [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
-  Sans SC and Noto Sans KR (SIL OFL 1.1; see
+  Sans SC, Noto Sans TC and Noto Sans KR (SIL OFL 1.1; see
   [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
   Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
   Medium and SemiBold (SIL OFL 1.1; see

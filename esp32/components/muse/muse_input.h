@@ -42,9 +42,11 @@
 typedef enum {
     MUSE_PTT_DOWN,
     MUSE_PTT_UP,
-    MUSE_PTT_END_CALL,   /* StopWatch speaker (blue) press in a call; never a talk-button release */
+    MUSE_PTT_END_CALL,   /* in a call: the StopWatch speaker (blue) press, the Watcher's wheel click; never a talk-button
+                          * release */
     MUSE_PTT_CALL,       /* start a hands-free call now, whatever the board's press gestures (a device's own wake
-                          * word, say): epoch muse_input_call_epoch(); ignored during a call, and without live calls */
+                          * word, say): epoch muse_input_call_epoch(); ignored during a call, and without live calls.
+                          * The wake word's own (muse_input_call_wake) is synthetic, with its disable generation */
 } muse_ptt_t;
 
 typedef struct {
@@ -60,7 +62,8 @@ typedef struct {
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     bool synthetic;   /* posted by the wake word glue, not a finger: an
                        * intentional hold, ended by endpointing, and a real
-                       * press during it takes over instead of retriggering */
+                       * press during it takes over instead of retriggering;
+                       * on MUSE_PTT_CALL, the call a wake asked for */
     uint32_t disables;   /* synthetic: the disable generation at the wake */
 #endif
 } muse_input_event_t;
@@ -120,6 +123,14 @@ void muse_input_wake(const char *why);
  * input queue had no room, or on a locked gadget (the keypad opens with "Unlock to call", as for a call press). Asked
  * while Wi-Fi naps, the call waits up to 10 s for Muse to be in reach (esp32/AGENTS.md). */
 bool muse_input_call(void);
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+/* The wake word's ask for a call (muse_wakeword_glue.c), the same as muse_input_call() but marked as the wake's
+ * (synthetic), with the disable generation listening was on in when the wake was heard (muse_wakeword_turn_wanted):
+ * once listening is turned off since, the call is dropped wherever it waits to start (queued, kept, waiting for Wi-Fi)
+ * and hung up once it runs, as a hands-free note is. Locked, it opens the keypad and asks nothing, as
+ * muse_input_call(). */
+bool muse_input_call_wake(uint32_t disables);
+#endif
 
 /* An update over Bluetooth asks for its confirm press: wake the screen (to the keypad with "Unlock to update"
  * when locked). Any task. */

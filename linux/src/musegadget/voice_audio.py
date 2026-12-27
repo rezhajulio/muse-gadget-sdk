@@ -37,6 +37,27 @@ from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, MAX_PLAYBACK_BYTES
 PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
 
 
+class _WavHeader:
+    """Remember the data size while wave parses the header, even on a pipe."""
+
+    def __init__(self, stream):
+        self.seek = stream.seek
+        self.tell = stream.tell
+        self._read = stream.read
+        self._tail = b""
+
+    def read(self, size=-1):
+        data = self._read(size)
+        self._tail = (self._tail + data)[-4:]
+        return data
+
+    def finish(self) -> int:
+        # wave.open stops just before the first sample. The last four bytes
+        # are the data size, including the low bit lost by getnframes().
+        self.read = self._read  # Pass audio straight through after the header.
+        return int.from_bytes(self._tail, "little")
+
+
 class WavAudio:
     def __init__(self, input_path, output_path) -> None:
         input_file, output_file = Path(input_path), Path(output_path)
@@ -45,10 +66,13 @@ class WavAudio:
             raise ValueError("input and output WAV paths must differ")
         self._files = ExitStack()
         try:
-            self._input = self._files.enter_context(wave.open(str(input_path), "rb"))
+            input_stream = self._files.enter_context(input_file.open("rb"))
+            header = _WavHeader(input_stream)
+            self._input = self._files.enter_context(wave.open(header, "rb"))
             if (self._input.getnchannels(), self._input.getsampwidth(),
                     self._input.getframerate(), self._input.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
                 raise ValueError("input WAV must be uncompressed PCM16LE mono 24 kHz")
+            self._unknown_length = header.finish() in (0xFFFFFFFF, 0x7FFFFFFF)
             self._output = self._files.enter_context(wave.open(str(output_path), "wb"))
             self._output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         except BaseException:
@@ -57,9 +81,21 @@ class WavAudio:
 
     async def frames(self):
         while True:
-            data = self._input.readframes(FRAME_SAMPLES)
-            if not data:
+            if self._unknown_length:
+                data = self._input.readframes(FRAME_SAMPLES)
+                if not data:
+                    return
+                if len(data) % 2:
+                    raise ValueError("truncated input WAV")
+                yield data
+                continue
+            remaining = self._input.getnframes() - self._input.tell()
+            if not remaining:
                 return
+            count = min(FRAME_SAMPLES, remaining)
+            data = self._input.readframes(count)
+            if len(data) != count * 2:  # PCM16 mono
+                raise ValueError("truncated input WAV")
             yield data
 
     def write(self, pcm: bytes) -> None:

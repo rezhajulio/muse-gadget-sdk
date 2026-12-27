@@ -120,6 +120,7 @@ BOARDS = {
     "M5Stack Cardputer ADV": "cardputer-adv",
     "M5Stack Cardputer v1.1": "cardputer-v11",
     "M5Stack AtomS3 + Atomic Voice Base": "atoms3",
+    "M5Stack Atom VoiceS3R": "voices3r",
     "M5Stack StickC Plus2": "plus2",
     "M5Stack StopWatch": "stopwatch",
     "M5Stack TriviaPOD": "triviapod",
@@ -530,8 +531,8 @@ def copy_tree(dest):
 # board.sh's build options, in the order it adds their build directory suffixes. Keep it in step with
 # board.sh: test_profile_env_follows_board_sh runs board.sh's own code to check it.
 PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_CAMERA", "-camera"), ("MUSE_WAKEWORD", "-wakeword"),
-               ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_CJK", "-cjk"), ("MUSE_MIRROR", "-mirror"),
-               ("MUSE_AVATAR_RENDERING", "-avatar-rendering"), ("MUSE_BENCH", "-bench"),
+               ("MUSE_CALLS", "-calls"), ("MUSE_AEC", "-aec"), ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_CJK", "-cjk"),
+               ("MUSE_MIRROR", "-mirror"), ("MUSE_AVATAR_RENDERING", "-avatar-rendering"), ("MUSE_BENCH", "-bench"),
                ("MUSE_POWER_TEST", "-power-test"))
 
 

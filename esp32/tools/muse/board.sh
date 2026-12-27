@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Build or flash Home Link for one board, or print its build directory (dir):
-#   tools/muse/board.sh build|flash|dir <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01> [serial|port]
+#   tools/muse/board.sh build|flash|dir <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|voices3r|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01> [serial|port]
 # Logs: muse_build.log and muse_flash.log in the build directory. flash finds
 # the board's port by its USB device (tools/muse/ports.py); with several of a
 # kind attached, pass the one's USB serial number (the MAC on native USB) or its
@@ -30,7 +30,14 @@
 # MUSE_CAMERA=1 adds devices/sdkconfig.muse-<profile>-camera (camera.capture,
 # for a board that has one) in build-muse-<profile>-camera/.
 # MUSE_WAKEWORD=1 adds devices/sdkconfig.muse-wakeword (the "Hey Muse" wake
-# word) in build-muse-<profile>-wakeword/.
+# word), then the board's devices/sdkconfig.muse-<profile>-wakeword if it has
+# one, in build-muse-<profile>-wakeword/.
+# MUSE_CALLS=1 adds devices/sdkconfig.muse-realtime-voice (live voice calls,
+# where Muse speaks its replies; with MUSE_WAKEWORD=1 a wake starts one) in
+# build-muse-<profile>[-wakeword]-calls/. Wi-Fi profiles only.
+# MUSE_AEC=1 adds the board's devices/sdkconfig.muse-<profile>-aec (live calls
+# with software echo cancellation: the mic stays open while Muse talks) in
+# build-muse-<profile>-aec/. Wi-Fi profiles only, and not with MUSE_WAKEWORD.
 # MUSE_POWER_TEST=1 adds the board's diagnostic overlay and a -power-test suffix.
 # MUSE_APPS=1 adds devices/sdkconfig.muse-apps (WebAssembly apps: app.run) in
 # build-muse-<profile>-apps/.
@@ -44,7 +51,7 @@
 # ESP-Iris System Update bundle, never esptool (devices/README.md).
 set -uo pipefail
 umask 077   # build outputs, logs and images hold the SDK token: private
-cmd=${1:?build|flash|dir}; board=${2:?k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01}
+cmd=${1:?build|flash|dir}; board=${2:?k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|voices3r|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case $board in
     s3)      profile=waveshare-s3-175c;    target=esp32s3 ;;
@@ -87,6 +94,7 @@ case $board in
     cardputer-adv) profile=m5stack-cardputer-adv; target=esp32s3 ;;
     cardputer-v11) profile=m5stack-cardputer-v11; target=esp32s3 ;;
     atoms3) profile=m5stack-atoms3; target=esp32s3 ;;
+    voices3r) profile=m5stack-voices3r; target=esp32s3 ;;
     sticks3) profile=m5stack-sticks3;      target=esp32s3 ;;
     crowpanel-43) profile=crowpanel-advance-43; target=esp32s3 ;;
     stopwatch) profile=m5stack-stopwatch;  target=esp32s3 ;;
@@ -176,6 +184,23 @@ if [ -n "${MUSE_CAMERA:-}" ]; then
 fi
 if [ -n "${MUSE_WAKEWORD:-}" ]; then
     B=$B-wakeword; defaults="$defaults;devices/sdkconfig.muse-wakeword"
+    # A board's own settings for the wake word, when it has them
+    # (devices/sdkconfig.muse-sensecap-watcher-wakeword).
+    [ -f "devices/sdkconfig.muse-$profile-wakeword" ] && defaults="$defaults;devices/sdkconfig.muse-$profile-wakeword"
+fi
+if [ -n "${MUSE_CALLS:-}" ]; then
+    # Live calls over the Wi-Fi voice session; the BLE profiles have their own (CONFIG_MUSE_GADGET_BLE_LIVE_CALL).
+    [ -z "${gadget:-}" ] && [ -z "${extra:-}" ] || { echo "MUSE_CALLS is live calls over Wi-Fi: build $board's Wi-Fi profile" >&2; exit 2; }
+    B=$B-calls; defaults="$defaults;devices/sdkconfig.muse-realtime-voice"
+fi
+if [ -n "${MUSE_AEC:-}" ]; then
+    # Software echo cancellation for live calls over Wi-Fi (docs/software-aec.md): the board's measured settings.
+    [ -f "devices/sdkconfig.muse-$profile-aec" ] || { echo "no software AEC overlay for $board (docs/software-aec.md)" >&2; exit 1; }
+    [ -z "${gadget:-}" ] && [ -z "${extra:-}" ] || { echo "MUSE_AEC is for live calls over Wi-Fi: build $board's Wi-Fi profile" >&2; exit 2; }
+    # With the wake word's runner too, a call leaves Link under the 16 KB of DMA-capable RAM it waits for before it
+    # sends (9 KB on the Watcher), and queued tunnel traffic held 30 s ends Link's session.
+    [ -z "${MUSE_WAKEWORD:-}" ] || { echo "MUSE_AEC with MUSE_WAKEWORD: during a call Link would be left under the DMA-capable RAM it needs to send (docs/software-aec.md); build one of them" >&2; exit 2; }
+    B=$B-aec; defaults="$defaults;devices/sdkconfig.muse-$profile-aec"
 fi
 if [ -n "${MUSE_HID:-}" ]; then
     B=$B-hid; defaults="$defaults;devices/sdkconfig.muse-hid"

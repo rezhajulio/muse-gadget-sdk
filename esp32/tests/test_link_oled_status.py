@@ -583,7 +583,7 @@ class LinkOledStatusTest(unittest.TestCase):
                 + _between(source, sat1_hdr + "static led_strip_handle_t s_strip = NULL;",
                            "// Connected: green for a moment")[len(sat1_hdr):].replace("s_strip = NULL;", "s_strip = &strip_sentinel;"))
         voice = _between(source,
-                         "#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)",
+                         "#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1 || CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27)",
                          "// The bench cue is the lowest priority:")
         # Verify led_task() invokes voice_render() for Satellite1 too (cue_covered() inside voice_render() disarms).
         task = _between(source, "static void led_task(void *arg) {", "switch (state) {")

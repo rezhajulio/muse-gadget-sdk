@@ -246,12 +246,20 @@ void muse_state_poke(void);
 void muse_state_set_poke_listener(void (*fn)(void));
 float muse_state_idle_secs(void);
 
-/* Screen sleep (display dark, rendering paused). Waking also pokes. */
+/* Screen sleep (display dark, rendering paused). Waking also pokes. A sleep
+ * the veto refuses (muse_state_set_sleep_veto) leaves the screen as it is. */
 void muse_state_set_asleep(bool asleep);
 /* Display > Sleep now on a board USB keeps on: asleep, unless
  * muse_state_usb_hold(), checked and set in one step against the USB
- * readings. Returns whether it went to sleep. */
+ * readings, or the veto refuses it. Returns whether it went to sleep. */
 bool muse_state_sleep_unless_usb(void);
+/* What keeps the screen lit whoever asks it to sleep: while fn returns true,
+ * muse_state_set_asleep(true) and muse_state_sleep_unless_usb() change
+ * nothing (Settings > Display > Sleep now, the menu's, a button, the console,
+ * auto-sleep alike); a wake is never refused. muse_input's says a mic is live
+ * (a call, a capture, a recording note). Called from any task, outside the
+ * state's lock: keep it cheap. NULL: none. */
+void muse_state_set_sleep_veto(bool (*fn)(void));
 bool muse_state_asleep(void);
 /* For a task with nothing to do asleep: returns once awake, nudged
  * (muse_state_nudge, which doesn't wake the screen) or timeout_ms passes. */

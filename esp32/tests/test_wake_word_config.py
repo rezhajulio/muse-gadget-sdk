@@ -14,7 +14,11 @@
 
 """"Hey Muse" on the Link voice path (main/wake_word.c): its build and opt-in contract."""
 
+import os
 import re
+import shlex
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -52,12 +56,15 @@ class WakeWordConfigTest(unittest.TestCase):
 
     def test_only_link_boards_whose_light_shows_listening(self):
         # The ring (or the reSpeaker Lite's LED) shows that it listens; an
-        # e-paper Link board such as the Waveshare 1.54G has no such light.
+        # e-paper Link board such as the Waveshare 1.54G has no such light,
+        # nor does a full-UI board whose screen nobody sees (MUSE_HEADLESS:
+        # test_m5stack_voices3r composes it through ESP-IDF's Kconfig).
         kconfig = read("components", "muse_wakeword", "Kconfig")
         block = kconfig[kconfig.index("config MUSE_WAKEWORD_ENABLE") :]
         block = block[: block.index("help")]
         self.assertIn(
-            "depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE"
+            "depends on (MUSE_ENABLED && !MUSE_HEADLESS) || HOMEHUB_LED_BACKEND_VOICE_RING"
+            " || HOMEHUB_LED_BACKEND_RESPEAKER_LITE"
             " || HOMEHUB_LED_BACKEND_XVF3800",
             block,
         )
@@ -66,6 +73,86 @@ class WakeWordConfigTest(unittest.TestCase):
         dark = c_function(status, "static inline rgb_t connected_dark(void)")
         self.assertIn("if (s_wake_listening) return COLOR_LISTENING;", dark)
         self.assertEqual(status.count("COLOR_GREEN : connected_dark()"), 2)   # the ring boards and the XVF3800
+
+    def test_a_devkit_light_shows_listening_and_stays_green_without_voice(self):
+        # The single addressable LED (DEVKIT_GPIO27) is in the gate above only with voice, the one way it can
+        # build the wake word: connected, it shows the listening colour while it listens and green otherwise.
+        # Without voice (the C5 DevKitC-1, the C6 devkit, the S3-DevKitC-1) connected stays the plain green, and
+        # every colour goes out as given.
+        source = read("main", "led_status.c")
+
+        def between(start, end):
+            i = source.index(start)
+            return source[i : source.index(end, i)]
+
+        colours = between("static const rgb_t COLOR_OFF", "// The bench switch on for the connected central")
+        head = "#elif CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27\nstatic led_strip_handle_t s_strip = NULL;\n"
+        devkit = between(head, "\nstatic bool led_hw_init(void) {")[len(head):]
+        generic = between("#if !CONFIG_HOMEHUB_DISPLAY\n", "#if !CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306\n") + "#endif\n"
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+typedef struct { uint8_t r, g, b; } rgb_t;
+typedef int *led_strip_handle_t;
+static int strip;
+static led_strip_handle_t s_strip = &strip;
+static rgb_t px;
+static int refreshes;
+static esp_err_t led_strip_set_pixel(led_strip_handle_t s, int i, uint8_t r, uint8_t g, uint8_t b) {
+    assert(s == &strip && i == 0);
+    px = (rgb_t){r, g, b};
+    return ESP_OK;
+}
+static esp_err_t led_strip_refresh(led_strip_handle_t s) { assert(s == &strip); refreshes++; return ESP_OK; }
+#if CONFIG_HOMEHUB_VOICE
+static volatile bool s_wake_listening;
+#endif
+@COLOURS@
+@DEVKIT@
+@GENERIC@
+static bool same(rgb_t a, rgb_t b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
+int main(void) {
+#if CONFIG_HOMEHUB_VOICE
+    led_hw_set_connected();
+    rgb_t idle = px;
+    s_wake_listening = true;
+    led_hw_set_connected();
+    rgb_t listening = px;
+    assert(listening.r || listening.g || listening.b);   /* lit */
+    assert(!same(listening, idle));                        /* and not what it shows when it isn't listening */
+    assert(same(listening, COLOR_LISTENING));
+    s_wake_listening = false;
+#endif
+    led_hw_set_connected();
+    assert(same(px, COLOR_GREEN));                         /* not listening: green */
+    led_hw_set_color(COLOR_DIM_ORANGE);                    /* every colour as given: nothing scales or shifts it */
+    assert(same(px, COLOR_DIM_ORANGE));
+#if CONFIG_HOMEHUB_VOICE
+    rgb_t one[1] = {COLOR_PURPLE};                         /* voice_render()'s one-pixel ring */
+    ring_show(one);
+    assert(same(px, COLOR_PURPLE));
+#endif
+    puts("ok");
+    return 0;
+}
+"""
+        harness = harness.replace("@COLOURS@", colours).replace("@DEVKIT@", devkit).replace("@GENERIC@", generic)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        for voice in (False, True):
+            with self.subTest(voice=voice), tempfile.TemporaryDirectory() as tmp:
+                src, exe = Path(tmp) / "devkit.c", Path(tmp) / "devkit"
+                src.write_text(harness)
+                flags = ["-DCONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27=1"] + (["-DCONFIG_HOMEHUB_VOICE=1"] if voice else [])
+                # Nothing defined for a build that doesn't use it (an unused static function warns there).
+                built = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-const-variable",
+                                        *flags, str(src), "-o", str(exe)], capture_output=True, text=True)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                run = subprocess.run([str(exe)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_xvf3800_compiles_it_in_with_the_runner_settings(self):
         config = read("devices", "sdkconfig.seeed-respeaker-xvf3800")
@@ -214,6 +301,82 @@ class WakeWordConfigTest(unittest.TestCase):
         record = c_function(voice, "static size_t record(bool wake_triggered, size_t *held, bool *released)")
         self.assertIn("if (wake_triggered && !wake_word_turn_wanted()) break;", record)
         self.assertIn("CONFIG_MUSE_WAKEWORD_END_SILENCE_MS", record)
+
+    def test_a_wake_asks_for_a_call_only_when_built_to(self):
+        # Muse speaks its replies in a call, not to a voice note. The wake word starts a call only when the build
+        # asks for it (a false wake then streams the mic until the call ends, where a note needs speech first).
+        kconfig = read("components", "muse_wakeword", "Kconfig")
+        block = kconfig[kconfig.index("config MUSE_WAKEWORD_STARTS_CALL") :]
+        block = block[: block.index("help")]
+        self.assertIn("depends on MUSE_ENABLED && MUSE_REALTIME_VOICE", block)
+        self.assertIn("default n", block)
+        glue = code(read("components", "muse", "muse_wakeword_glue.c"))
+        tick = c_function(glue, "static void tick(const muse_wakeword_input_t *in)")
+        guarded = tick[tick.index("#if CONFIG_MUSE_WAKEWORD_STARTS_CALL") : tick.index("#endif")]
+        # The wake's own ask, with the generation it was heard in; nothing is captured for the call, and nothing
+        # falls back to the note (a locked gadget starts neither): the block always returns.
+        self.assertIn("muse_input_call_wake(s_listen_gen)", guarded)
+        self.assertIn("muse_wakeword_core_abort(&s_core);", guarded)
+        self.assertTrue(guarded.rstrip().endswith("return;"), guarded)
+        # What it does is test_muse_wakeword's WakeWordCallGlue and test_muse_ptt_ui's 350-356.
+        # Only the calls overlay turns it on, never a board overlay or the defaults.
+        enabling = sorted(p.name for p in (ROOT / "devices").glob("sdkconfig.*")
+                          if re.search(r"(?m)^CONFIG_MUSE_WAKEWORD_STARTS_CALL=y$", p.read_text()))
+        self.assertEqual(enabling, ["sdkconfig.muse-realtime-voice"])
+        for defaults in ROOT.glob("sdkconfig.defaults*"):
+            self.assertNotIn("CONFIG_MUSE_WAKEWORD_STARTS_CALL", defaults.read_text())
+        self.assertRegex(read("devices", "sdkconfig.muse-realtime-voice"), r"(?m)^CONFIG_MUSE_REALTIME_VOICE=y$")
+        # board.sh: MUSE_CALLS=1, after the wake word's overlays, Wi-Fi profiles only.
+        script = read("tools", "muse", "board.sh")
+        calls = script[script.index('if [ -n "${MUSE_CALLS:-}" ]; then') :]
+        calls = calls[: calls.index("\nfi\n")]
+        self.assertIn("devices/sdkconfig.muse-realtime-voice", calls)
+        self.assertIn('[ -z "${gadget:-}" ] && [ -z "${extra:-}" ]', calls)
+        self.assertLess(script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'),
+                        script.index('if [ -n "${MUSE_CALLS:-}" ]; then'))
+
+    def test_watcher_keeps_link_above_the_dma_floor_with_the_wake_word(self):
+        # With the runner's internal RAM a connected session left 14.8 KB of DMA RAM on the Watcher, under the
+        # 16 KB Link waits for before link.register (noise_tunnel_internal.h), so it never registered. The cure is
+        # the board's own: the shared overlay changes no other board's Wi-Fi buffers.
+        floor_kb = int(re.search(r"NOISE_TX_DMA_RESERVE_BYTES \((\d+) \* 1024\)",
+                                 read("main", "noise_tunnel_internal.h")).group(1))
+        self.assertEqual(floor_kb, 16)
+        board = read("devices", "sdkconfig.muse-sensecap-watcher")
+        own = read("devices", "sdkconfig.muse-sensecap-watcher-wakeword")
+        shared = read("devices", "sdkconfig.muse-wakeword")
+        self.assertRegex(board, r"(?m)^CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8$")
+        buffers = int(re.search(r"(?m)^CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=(\d+)$", own).group(1))
+        self.assertLess(buffers, 8)
+        self.assertGreaterEqual(buffers, 4)   # voice over the tunnel doesn't fill them (the board's overlay)
+        self.assertNotIn("CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM", shared)
+        # board.sh loads it after the shared overlay, and only for a board that has one.
+        script = read("tools", "muse", "board.sh")
+        block = script[script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'):]
+        block = block[: block.index("\nfi\n")]
+        self.assertLess(block.index("devices/sdkconfig.muse-wakeword"),
+                        block.index("devices/sdkconfig.muse-$profile-wakeword"))
+        self.assertIn('[ -f "devices/sdkconfig.muse-$profile-wakeword" ]', block)
+
+    def test_ci_builds_the_watcher_wake_word_profile_board_sh_builds(self):
+        # CI's Watcher wake word row is MUSE_WAKEWORD=1 tools/muse/board.sh build watcher: the same target and the
+        # same overlays in the same order, the board's own wake word overlay included. board.sh's own case lines and
+        # overlay code, run in bash here with only MUSE_WAKEWORD set, say what it builds.
+        script = read("tools", "muse", "board.sh")
+        start = script.index("case $board in")
+        cases = script[start : script.index("\nesac\n", start) + 6]
+        start = script.index('defaults="sdkconfig.defaults;')
+        overlays = script[start : re.compile(r"^log=", re.M).search(script, start).start()]
+        run = subprocess.run(["bash", "-c", "set -u\nboard=watcher; B=build\n" + cases + overlays + 'echo "$target $defaults"\n'],
+                             cwd=ROOT, env={"PATH": os.environ["PATH"], "MUSE_WAKEWORD": "1"},
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out = run.stdout.split()
+        self.assertIn("devices/sdkconfig.muse-sensecap-watcher-wakeword", out[1].split(";"))
+        workflow = (ROOT.parent / ".github" / "workflows" / "esp32.yml").read_text()
+        row = re.search(r"- board: muse-sensecap-watcher-wakeword\n\s+target: (\S+)\n\s+overlays: \"([^\"]*)\"", workflow)
+        self.assertIsNotNone(row, "CI builds the Watcher's wake word profile")
+        self.assertEqual([row.group(1), "sdkconfig.defaults" + row.group(2)], out)
 
 
 if __name__ == "__main__":

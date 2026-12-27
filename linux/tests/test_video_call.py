@@ -927,3 +927,23 @@ def test_the_video_calls_mic_stays_shut_until_a_late_microphone_has_delivered_th
     assert call._gated()
     at(arrives + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001)
     assert not call._gated()
+
+
+@pytest.mark.parametrize("malformed", [
+    bytes([24]),  # no aggregated NAL
+    bytes([24]) + struct.pack("!H", 0),  # empty NAL
+    bytes([24]) + struct.pack("!H", 4) + b"x",  # truncated NAL
+    bytes([24]) + b"\x00",  # truncated length
+    bytes([24]) + struct.pack("!H", 2) + b"\x65x" + b"\x00\x04y",  # valid NAL, then truncated NAL
+])
+def test_malformed_stap_a_discards_entire_access_unit_and_resyncs(malformed):
+    depacketizer = H264Depacketizer()
+    assert depacketizer.push(rtp(1, IDR, marker=True)) == START_CODE + IDR
+    assert not depacketizer.needs_keyframe
+    # A complete slice preceding the malformed aggregate must also be dropped.
+    assert depacketizer.push(rtp(2, b"\x41x")) is None
+    assert depacketizer.push(rtp(3, malformed, marker=True)) is None
+    assert depacketizer.needs_keyframe
+    assert depacketizer.push(rtp(4, b"\x41y", marker=True)) is None
+    assert depacketizer.push(rtp(5, IDR, marker=True)) == START_CODE + IDR
+    assert not depacketizer.needs_keyframe

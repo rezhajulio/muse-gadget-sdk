@@ -812,9 +812,13 @@ class VoiceCallSession(unittest.TestCase):
     def test_a_build_without_a_screen_says_so_at_admission(self):
         # The Voice PE's build draws on no screen. Link's voice build with a
         # display backend (the e-paper 1.54G's) has one, as the full UI does.
+        # The full UI on a headless board (CONFIG_MUSE_HEADLESS, the Atom
+        # VoiceS3R) draws only into memory nothing shows: no screen either.
         voice_pe = ['-I', str(FAKES / 'voice_pe')]
         for name, config, screen in (('call_voice_pe', voice_pe, {'screen': False}),
-                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {})):
+                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {}),
+                                     ('call_headless', ['-DCONFIG_MUSE_ENABLED=1', '-DCONFIG_MUSE_HEADLESS=1'],
+                                      {'screen': False})):
             with self.subTest(name):
                 media = self.run_case('happy', self.build_call(name, *config))[0]
                 call_id = media['path'].split('=', 1)[1]
@@ -1094,6 +1098,11 @@ class VoicePeCallLoop(unittest.TestCase):
         self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
         out = self.run_case(27, self.wake_binary)
         self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
+
+    def test_listening_is_off_until_turned_on_whatever_else_the_store_holds(self):
+        # Every Link voice board with the wake word shares main/wake_word.c: a flash, an owner reset's sweep or an
+        # off from older firmware leaves no entry, and none of them, nor a store it can't read, starts listening.
+        self.assertIn("ok off unless turned on", self.run_case(32, self.wake_binary))
 
     def test_ble_press_goes_to_the_phone_wifi_press_is_a_call(self):
         self.run_case(0, self.ble_binary)   # the call loop is unchanged with BLE built in

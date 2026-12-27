@@ -259,6 +259,25 @@ int main(void) {{
         ])[0])["params"]
         self.assertEqual((params["device_family"], params["model_id"]), ("acme", "acme-lamp"))
 
+    def test_voice_configure_only_where_there_is_a_speaker(self) -> None:
+        # voice.configure sets the speaker volume: a voice board with a speaker offers it, a microphone-only one
+        # (the ESP32-S3 N16R8 + INMP441) doesn't, so Muse never sets a volume that nothing plays at.
+        model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
+        for speaker in (True, False):
+            with self.subTest(speaker=speaker):
+                defines = ["-DCONFIG_HOMEHUB_VOICE=1", *model]
+                if speaker:
+                    defines.append("-DCONFIG_HOMEHUB_VOICE_SPEAKER=1")
+                for line in self.registrations(defines):
+                    self.assertEqual("voice.configure" in json.loads(line)["params"]["commands_v2"], speaker)
+        # Every voice board but the microphone-only one has a speaker, and only then does Link answer it.
+        option = KCONFIG[KCONFIG.index("config HOMEHUB_VOICE_SPEAKER\n"):]
+        option = option[:option.index("help")]
+        self.assertIn("default y if HOMEHUB_VOICE && !HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441", option)
+        app = (ROOT / "main" / "app.c").read_text()
+        self.assertRegex(app, r'#if CONFIG_HOMEHUB_VOICE_SPEAKER\n\s+if \(strcmp\(command, "voice\.configure"\) == 0\)')
+        self.assertNotRegex(app, r'#if CONFIG_HOMEHUB_VOICE\n\s+if \(strcmp\(command, "voice\.configure"\) == 0\)')
+
     def test_register_fits_its_buffer_in_the_largest_builds(self) -> None:
         # The richest option sets a board can build with, plus the opt-in BLE
         # commands and the tunnel, at the largest values the build
@@ -270,7 +289,8 @@ int main(void) {{
             "e-paper status screen": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X"],
             "SenseCAP Indicator": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_SENSECAP_SENSORS"],
             "four-colour e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G",
-                                    "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_HOMEHUB_VOICE"],
+                                    "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_HOMEHUB_VOICE",
+                                    "CONFIG_HOMEHUB_VOICE_SPEAKER"],
             "OLIGHKER four-ink e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                         "CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C"],
             "full UI": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
@@ -279,7 +299,7 @@ int main(void) {{
                                    "CONFIG_MUSE_P4_CSI_CAMERA"],
             "full UI, WG1200": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                 "CONFIG_MUSE_BOARD_WXM_WG1200"],
-            "voice": ["CONFIG_HOMEHUB_VOICE"],
+            "voice": ["CONFIG_HOMEHUB_VOICE", "CONFIG_HOMEHUB_VOICE_SPEAKER"],
             "reTerminal E1001": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                  "CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179"],
             "reTerminal E1003": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",

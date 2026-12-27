@@ -194,6 +194,16 @@ def cmd_send_user_msg(args: argparse.Namespace) -> int:
     return 0
 
 
+def _mic_threshold(value: str) -> int:
+    try:
+        threshold = int(value)
+    except ValueError:
+        threshold = -1
+    if not 0 <= threshold <= 32767:
+        raise argparse.ArgumentTypeError("must be an integer from 0 to 32767")
+    return threshold
+
+
 def cmd_voice_call(args: argparse.Namespace) -> int:
     import asyncio
     import signal
@@ -556,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--out-wav", help="write played reply audio to this WAV")
     voice.add_argument("--live", action="store_true", help="use microphone and speaker (requires [voice])")
     voice.add_argument("--full-duplex", action="store_true", help="disable speaker mic gating; use headphones")
-    voice.add_argument("--mic-threshold", type=int, default=0,
+    voice.add_argument("--mic-threshold", type=_mic_threshold, default=0,
                        help="optional RMS mic gate, 0 disables it (range 0–32767)")
     voice.add_argument("--mic-stats", action="store_true",
                        help="report how much input --mic-threshold muted after each voice-only call")

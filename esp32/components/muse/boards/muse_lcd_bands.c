@@ -37,11 +37,19 @@
 #endif
 
 #include "muse_mem.h"
+#if CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_motion.h"
+#include "muse_rotation.h"
+static int s_cols;
+#endif
 
 typedef struct {
     const uint8_t *data;   /* NULL: run s_call instead */
     int x1, y1, x2, y2;
     uint32_t gen;          /* LVGL's band count when queued (s_band_gen) */
+#if CONFIG_MUSE_SCREEN_ROTATION
+    unsigned turn;
+#endif
 } band_t;
 
 static const char *TAG = "lcd_bands";
@@ -291,7 +299,16 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
     (void)disp;
     (void)panel;
     (void)ctx;
-    band_t b = { data, x1, y1, x2, y2, s_band_gen + 1 };
+    band_t b = { .data = data, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2, .gen = s_band_gen + 1 };
+#if CONFIG_MUSE_SCREEN_ROTATION
+    /* A redraw can start while the previous band is still on the wire. */
+    b.turn = muse_display_turn();
+    muse_rect_t p = muse_panel_window((muse_rect_t){x1,y1,x2,y2}, s_cols, s_rows, b.turn);
+    b.x1 = p.x1;
+    b.x2 = p.x2;
+    b.y1 = p.y1;
+    b.y2 = p.y2;
+#endif
     s_band_gen = b.gen;
     xSemaphoreTake(s_band_done, 0);   /* left by a band that had gone (or was given up) before LVGL waited */
     s_band_busy = true;
@@ -765,7 +782,18 @@ static void send_band_pieces(const band_t *b, int *k)
             xSemaphoreGive(s_chunk_free);
             return;
         }
-        memcpy(s_chunk[*k], b->data + (size_t)(y - b->y1) * row, h * row);
+#if CONFIG_MUSE_SCREEN_ROTATION
+        if (b->turn) {
+            int width = b->x2 - b->x1, height = b->y2 - b->y1;
+            bool sideways = b->turn & 1;
+            muse_rotate_piece((uint16_t *)s_chunk[*k], (const uint16_t *)b->data,
+                              sideways ? height : width, sideways ? width : height,
+                              y - b->y1, h, b->turn);
+        } else
+#endif
+        {
+            memcpy(s_chunk[*k], b->data + (size_t)(y - b->y1) * row, h * row);
+        }
         s_band_copying = false;
         if (b->gen != s_band_gen) {
             /* Given up just after this copy ended (band_give_up waits only for a copy in flight): LVGL may draw
@@ -862,6 +890,9 @@ lv_display_t *muse_lcd_bands_register(esp_lv_adapter_display_config_t cfg, int l
         return NULL;
     }
     s_rows = cfg.profile.ver_res;
+#if CONFIG_MUSE_SCREEN_ROTATION
+    s_cols = cfg.profile.hor_res;
+#endif
     lv_display_set_flush_wait_cb(s_disp, flush_wait);   /* never LVGL's busy loop */
     lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565_SWAPPED);
     const esp_lv_adapter_draw_bitmap_callbacks_t draw_cbs = { .custom_draw_bitmap = queue_band };

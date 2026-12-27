@@ -126,16 +126,17 @@ def _ssid_from_nmcli() -> str | None:
         return None
     try:
         out = subprocess.run(
-            ["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no"],
+            ["nmcli", "-t", "-f", "IN-USE,SSID", "device", "wifi", "list", "--rescan", "no"],
             capture_output=True, text=True, errors="replace", timeout=5, check=False,
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
     for line in out.splitlines():
-        # ACTIVE is yes or no, so the first colon ends it. In terse mode nmcli
-        # escapes the SSID's colons and backslashes with a backslash.
-        active, _, ssid = line.partition(":")
-        if active == "yes" and ssid:
+        # IN-USE is * or a space in every language (nmcli translates ACTIVE's
+        # yes and no), so the first colon ends it. In terse mode nmcli escapes
+        # the SSID's colons and backslashes with a backslash.
+        in_use, _, ssid = line.partition(":")
+        if in_use == "*" and ssid:
             return re.sub(r"\\(.)", r"\1", ssid)
     return None
 

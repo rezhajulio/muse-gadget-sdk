@@ -2496,7 +2496,7 @@ static char *build_register_json(void) {
     muse_apps_advertise(commands);   // app.run and app.stop
 #endif
 
-#if CONFIG_HOMEHUB_VOICE
+#if CONFIG_HOMEHUB_VOICE_SPEAKER   // a microphone-only board has no volume to set
     cJSON *volume_optional = cJSON_CreateObject();
     cJSON *volume_param = cJSON_CreateObject();
     cJSON_AddStringToObject(volume_param, "type", "integer");

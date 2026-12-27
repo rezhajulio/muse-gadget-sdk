@@ -79,10 +79,19 @@ class H264Depacketizer:
         self._bytes = 0
         self._fu: bytearray | None = None
         self._expected_seq: int | None = None
+        self._timestamp: int | None = None
         self._broken = False
         self.needs_keyframe = True
 
     def push(self, packet: RtpPacket) -> bytes | None:
+        # Only packets that carry media mark an access unit: padding-only packets
+        # (empty payload, which senders put between frames) never start or end one.
+        if packet.payload:
+            if self._timestamp is not None and packet.timestamp != self._timestamp:
+                # A missing marker must not join NALs from different access units.
+                self._drop()
+                self._broken = False
+            self._timestamp = packet.timestamp
         if self._expected_seq is not None and packet.seq != self._expected_seq:
             self._drop()
         self._expected_seq = (packet.seq + 1) & 0xFFFF
@@ -92,6 +101,7 @@ class H264Depacketizer:
                 self._drop()
         if not packet.marker:
             return None
+        self._timestamp = None
         if self._fu is not None:  # a fragmented NAL left unfinished at the marker
             self._drop()
         nals, broken = self._nals, self._broken
@@ -118,11 +128,19 @@ class H264Depacketizer:
             self._nals.append(payload)
         elif kind == 24:  # STAP-A
             offset = 1
-            while offset + 2 <= len(payload):
+            if offset == len(payload):
+                self._drop()
+                return
+            while offset < len(payload):
+                if offset + 2 > len(payload):
+                    self._drop()
+                    return
                 size = struct.unpack_from("!H", payload, offset)[0]
                 offset += 2
-                if size and offset + size <= len(payload):
-                    self._nals.append(payload[offset : offset + size])
+                if not size or offset + size > len(payload):
+                    self._drop()
+                    return
+                self._nals.append(payload[offset : offset + size])
                 offset += size
         elif kind == 28 and len(payload) >= 2:  # FU-A; the fragment itself may be empty
             start, end = payload[1] & 0x80, payload[1] & 0x40

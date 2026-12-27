@@ -44,7 +44,7 @@
 #include "muse_link.h"
 #endif
 #include "token_fp.h"
-#if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
+#if CONFIG_HOMEHUB_VOICE_SPEAKER && !CONFIG_MUSE_ENABLED
 #include "voice.h"   // vol= (the bench volume)
 #endif
 #if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
@@ -136,7 +136,7 @@ bool sdk_token_console_command(const char *line) {
         fflush(stdout);
         return true;
     }
-#if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
+#if CONFIG_HOMEHUB_VOICE_SPEAKER && !CONFIG_MUSE_ENABLED
     // The bench volume (RAM only); the Muse boards' console has its own.
     if (voice_volume_word(line)) return true;
 #endif

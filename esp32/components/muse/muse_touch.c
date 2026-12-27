@@ -13,7 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "sdkconfig.h"
 #include "muse_touch.h"
+#if CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_board.h"
+#include "muse_motion.h"
+#include "muse_rotation.h"
+#endif
 #include "muse_input.h"
 #include "muse_link.h"
 #include "muse_passcode.h"
@@ -25,7 +31,6 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "sdkconfig.h"
 #include "esp_timer.h"
 #include "muse_touch_log.h"
 
@@ -139,6 +144,14 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     s_lvgl_read_t = now;
     uint32_t seq = muse_link_prompt_seq();   /* before the read: a touch-down after a read with no finger began after it */
     s_board_read(indev, data);
+#if CONFIG_MUSE_SCREEN_ROTATION
+    /* esp_lvgl_adapter reports its last physical point even on release.
+     * Map both ends of the gesture after the BSP's panel-specific mirror. */
+    muse_xy_t p = muse_touch_position(data->point.x, data->point.y, muse_board->width,
+                                      muse_board->height, muse_display_turn());
+    data->point.x = p.x;
+    data->point.y = p.y;
+#endif
     int x = 0, y = 0;
     portENTER_CRITICAL(&s_press_mux);
     int scripted = muse_touch_script_at(&s_press, now, &x, &y);

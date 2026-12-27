@@ -252,6 +252,10 @@ menu "Muse"
             bool "M5Stack AtomS3 + Atomic Voice Base (ESP32-S3, no PSRAM)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_M5STACK_VOICES3R
+            bool "M5Stack Atom VoiceS3R (ESP32-S3, ES8311, no display)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_M5STACK_STICKS3
             bool "M5Stack StickS3 (ESP32-S3, two buttons, no touch)"
             depends on IDF_TARGET_ESP32S3
@@ -381,6 +385,27 @@ menu "Muse"
             The StopWatch and the TriviaPOD: one board file
             (board_m5stack_stopwatch.c) and the StopWatch's controls.
 
+    config MUSE_HEADLESS
+        bool
+        default y if MUSE_BOARD_M5STACK_VOICES3R
+        help
+            The full UI on a board with no screen anyone sees (the Atom
+            VoiceS3R): the UI draws into memory nothing shows. Its screen
+            never sleeps (a sleep would only make the next talk press a
+            wake that starts nothing), it registers no display.* commands,
+            its calls tell Muse it has no screen ("screen": false), and it
+            has no wake word: nothing on it shows that it's listening.
+
+    config MUSE_SCREEN_ROTATION
+        bool "Rotate the display using the motion sensor"
+        depends on MUSE_MOTION_GESTURES && !MUSE_VIDEO
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18
+        default n
+        help
+            Adds automatic and fixed orientations to Settings > Display.
+            Auto samples the accelerometer while awake. Lift to wake and
+            face-down quiet stay independent. Off by default.
+
     config MUSE_MOTION_GESTURES
         bool "Lift to wake and face-down quiet (1.75C or S3-18)"
         depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18
@@ -442,6 +467,7 @@ menu "Muse"
         default "waveshare_c6_206" if MUSE_BOARD_WAVESHARE_C6_206
         default "sensecap_watcher" if MUSE_BOARD_SENSECAP_WATCHER
         default "m5stack_sticks3" if MUSE_BOARD_M5STACK_STICKS3
+        default "m5stack_voices3r" if MUSE_BOARD_M5STACK_VOICES3R
         default "crowpanel_advance_43" if MUSE_BOARD_CROWPANEL_ADVANCE_43
         default "m5stack_stickc_plus2" if MUSE_BOARD_M5STACK_STICKC_PLUS2
         default "m5stack_cardputer_adv" if MUSE_BOARD_M5STACK_CARDPUTER_ADV
@@ -657,6 +683,18 @@ menu "Muse"
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
             rarer characters and Korean show as boxes. Takes about 910 KB of
             flash, against about 1.2 MB. E-paper boards draw Unifont only.
+
+    config MUSE_CJK_FONT_NOTO_TC
+        bool "Draw CJK captions with Noto Sans TC (Traditional Chinese) instead of Unifont"
+        depends on MUSE_CJK_FONT && !MUSE_CJK_FONT_NOTO && !MUSE_CJK_FONT_24 && !MUSE_UI_FREEINK
+        default n
+        help
+            Anti-aliased Noto Sans TC Medium at 16 px in place of Unifont's
+            1-bit bitmaps, in the same 16 px cell. Covers the 5401 frequently
+            used hanzi of Big5, bopomofo and kana, and no Hangul: rarer
+            characters, most Simplified-only ones and Korean show as boxes.
+            Takes about 770 KB of flash, against about 1.2 MB. E-paper boards
+            draw Unifont only.
 
     config MUSE_CJK_FONT_24
         bool "Draw Korean captions at 24 px with Noto Sans KR"
@@ -1153,7 +1191,8 @@ endif
 
     config MUSE_WIFI_PORTAL
         bool "Set up Wi-Fi with a phone"
-        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_STANDALONE
+        depends on MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_175C
+        depends on !MUSE_GADGET_BLE_STANDALONE
         depends on ESP_WIFI_SOFTAP_SUPPORT && LWIP_DHCPS && SPIRAM
         select LV_USE_QRCODE
         default n

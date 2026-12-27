@@ -81,9 +81,34 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build watcher
 
 The overlay builds ExecuTorch at the project's `-O2`
 (`CONFIG_ET_OPTIMIZE_SIZE` unset), turns its logging off and leaves the
-model's weights in flash. Then run `>wake.on` and say "Hey Muse". `@wake`
+model's weights in flash. `board.sh` then loads the board's own
+`devices/sdkconfig.muse-<profile>-wakeword` if it has one. The Watcher's
+(`devices/sdkconfig.muse-sensecap-watcher-wakeword`) lowers Wi-Fi's static
+TX buffers from 8 to 5: with the runner's internal RAM, a connected Link
+session otherwise leaves 14.8 KB of DMA-capable RAM, under the 16 KB it
+waits for before it sends `link.register`, which then never goes out
+(`link.register held for N s: DMA-capable RAM is short`) and leaves Link
+offline. Then run `>wake.on` and say "Hey Muse". `@wake`
 and the `muse_wake`/`ww` logs show the flow; after 15 s of listening the
 runner logs its timing and heap.
+
+Muse answers a voice note in text, shown as captions in silence. For spoken
+answers, add `MUSE_CALLS=1`
+(`MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`,
+`devices/sdkconfig.muse-realtime-voice`): with `CONFIG_MUSE_WAKEWORD_STARTS_CALL`
+a wake asks for a hands-free call (`muse_input_call_wake()`) in place of the
+note, and Muse speaks in the call. The mic is shut while Muse is audible, the
+runner is paused for the call like for a held talk button, and the call ends
+on a press, after `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds or at the
+length limit. The guard differs from the note's: a call starts at the wake,
+not once speech follows it, so a false trigger streams the mic until the call
+ends (the idle limit in quiet, the length limit while speech keeps it going).
+The ask carries the disable generation, as a hands-free note's press does:
+turning listening off drops a call that hasn't started yet, queued, kept or
+waiting for Wi-Fi, and hangs up one that has. On a locked gadget a wake
+starts neither a call nor a note: the keypad opens with "Unlock to call".
+Measured on a SenseCAP Watcher: wake to a live call in 1.1 s, with
+`link.register` still sent.
 
 Over serial:
 

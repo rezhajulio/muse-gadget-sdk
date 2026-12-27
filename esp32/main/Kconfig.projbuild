@@ -994,7 +994,42 @@ menu "ESP32 Device SDK"
             bool "Waveshare ESP32-S3-ePaper-1.54G"
             depends on IDF_TARGET_ESP32S3
 
+        config HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+            bool "ESP32-S3 N16R8 dev board + INMP441 (no speaker)"
+            depends on IDF_TARGET_ESP32S3
+
     endchoice
+
+    config HOMEHUB_VOICE_SPEAKER
+        bool
+        default y if HOMEHUB_VOICE && !HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+        help
+            The voice board plays replies on a speaker, so Muse can set its
+            volume (voice.configure, and vol= on the USB console). Not on a
+            microphone-only board.
+
+    config HOMEHUB_ESP32_S3_N16R8_INMP441_BCLK_GPIO
+        int "INMP441 SCK (bit clock) GPIO"
+        depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+        range 0 48
+        default 4
+
+    config HOMEHUB_ESP32_S3_N16R8_INMP441_WS_GPIO
+        int "INMP441 WS (word select) GPIO"
+        depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+        range 0 48
+        default 5
+
+    config HOMEHUB_ESP32_S3_N16R8_INMP441_SD_GPIO
+        int "INMP441 SD (data) GPIO"
+        depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+        range 0 48
+        default 6
+        help
+            The microphone's L/R pin goes to GND, so it speaks in the left
+            I2S slot. Keep all three pins off the strapping pins (0, 3,
+            45, 46), native USB (19, 20), the flash/PSRAM lines (26-37 on
+            an R8 module), UART0 (43, 44) and the status LED.
 
     config HOMEHUB_WAKE_SPEECH_RMS
         int "Wake word: speech level (RMS) on this board's mic"
@@ -1079,12 +1114,14 @@ menu "ESP32 Device SDK"
         bool
         default y if HOMEHUB_DISPLAY
         default y if HOMEHUB_LED_MATRIX
-        default y if HOMEHUB_LED_BACKEND_MUSE && SPIRAM && (ESP_ROM_HAS_JPEG_DECODE || SOC_JPEG_DECODE_SUPPORTED)
+        default y if HOMEHUB_LED_BACKEND_MUSE && SPIRAM && !MUSE_HEADLESS && (ESP_ROM_HAS_JPEG_DECODE || SOC_JPEG_DECODE_SUPPORTED)
         select HOMEHUB_DAEMON_REQUESTS   # display.draw_file reads from the VM
         help
             Set when display.draw_url and display.draw_file can draw an
             image: the display backends, the LED matrix, and boards with the
             full UI, PSRAM for the image and a JPEG decoder in ROM or hardware.
+            Not on a full-UI board whose screen nobody sees (MUSE_HEADLESS):
+            an image drawn there would show nowhere.
 
     config MUSE_AVATAR_FACE
         bool "The avatar face: the user's Muse avatar as the home's background"

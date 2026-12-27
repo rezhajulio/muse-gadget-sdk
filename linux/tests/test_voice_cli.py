@@ -365,6 +365,22 @@ def test_a_video_call_sends_no_more_audio_once_its_pairing_is_gone(tmp_path, mon
     assert not any(getattr(f.value, "path", "") == "/voice/end-call" for f in seen["frames"])
 
 
+@pytest.mark.parametrize("threshold", ["-1", "32768"])
+def test_cli_rejects_out_of_range_mic_threshold_before_dispatch(threshold, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "cmd_voice_call", lambda args: pytest.fail("started voice call"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["voice-call", "--vm-id", "target", "--live", "--mic-threshold", threshold])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "--mic-threshold" in error and "32767" in error
+
+
+@pytest.mark.parametrize("threshold", [0, 32767])
+def test_cli_accepts_mic_threshold_limits(threshold, monkeypatch):
+    monkeypatch.setattr(cli, "cmd_voice_call", lambda args: args.mic_threshold)
+    assert cli.main(["voice-call", "--vm-id", "target", "--live", "--mic-threshold", str(threshold)]) == threshold
+
+
 def test_cli_rejects_mic_stats_for_video(capsys):
     assert cli.main(["voice-call", "--vm-id", "target", "--live", "--mic-stats", "--video-out", "-"]) == 2
     output = capsys.readouterr()

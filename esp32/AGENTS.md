@@ -48,6 +48,7 @@ before adding a feature to one.
 | ESP32-C5 DevKitC-1 (default) | `esp32c5` | none | `tools/board.sh devkit` |
 | ESP32-C6 devkit without PSRAM | `esp32c6` | `devices/sdkconfig.c6-nopsram` | `tools/board.sh c6-nopsram` |
 | Espressif ESP32-S3-DevKitC-1 v1.1 (N8R8) | `esp32s3` | `devices/sdkconfig.espressif-s3-devkitc-1` | `tools/board.sh espressif-s3-devkitc-1` |
+| ESP32-S3 N16R8 dev board + INMP441 mic (no speaker) | `esp32s3` | `devices/sdkconfig.esp32-s3-n16r8-inmp441` | `tools/board.sh esp32-s3-n16r8-inmp441` |
 | ideaspark ESP32 + 1.9" ST7789 | `esp32` | `devices/sdkconfig.ideaspark` | `tools/board.sh ideaspark` |
 | OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE | `esp32` | `devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse` | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse` |
 | Waveshare ESP32-C6-LCD-1.47 | `esp32c6` | `devices/sdkconfig.waveshare-c6-lcd-147` | `tools/board.sh waveshare-c6-lcd-147` |
@@ -92,6 +93,7 @@ before adding a feature to one.
 | M5Stack Cardputer ADV (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
 | M5Stack Cardputer v1.1 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
+| M5Stack Atom VoiceS3R | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-voices3r` | `tools/muse/board.sh build voices3r` |
 | M5Stack StickS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-sticks3` | manual |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-crowpanel-advance-43` | `tools/muse/board.sh build crowpanel-43` |
 | M5Stack StopWatch | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stopwatch` | manual |
@@ -280,7 +282,9 @@ more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passp
 `partitions_muse_8mb.csv`.
 
 On the Watcher, rotation opens and pages through the latest reply. A short
-wheel click sleeps/wakes; a 300 ms hold starts push-to-talk. Pairing still
+wheel click sleeps/wakes; a 300 ms hold starts push-to-talk. With live calls
+(`MUSE_AEC=1`), letting go within 250 ms of that starts a call
+(`docs/software-aec.md`), and a click in the call hangs up. Pairing still
 confirms on the initial press, never on a hold's push-to-talk.
 With the camera built in (`CONFIG_MUSE_PHOTO_NOTES`) and Photo with voice
 notes turned on in Settings, that hold also takes a photo, which
@@ -695,7 +699,7 @@ up" home). The StopWatch is an exception:
 its dedicated microphone, speaker/mute and power rim icons stay visible before
 pairing as well, identifying its three physical controls.
 
-A held talk key talks from a dark panel too: the press wakes the screen and, still held 250 ms after the press (`HOLD_MS`, every path: a voice note, a BLE client's turn, push-to-talk in the StopWatch's realtime voice call), starts the turn as on a lit screen; a shorter press only wakes. The threshold counts from the press (`muse_input_event_t.at_us`), so resting codecs that take a while to open never eat it.
+A held talk key talks from a dark panel too: the press wakes the screen and, still held 250 ms after the press (`HOLD_MS`, every path: a voice note, a BLE client's turn, push-to-talk in the StopWatch's realtime voice call), starts the turn as on a lit screen; a shorter press only wakes. The threshold counts from the press (`muse_input_event_t.at_us`), so resting codecs that take a while to open never eat it; on a board whose debounce reports a release late (`muse_board_t.release_lag_ms`, the AI Passport), from as much after the press, so a tap stays a tap.
 
 Talking: on a board with a talk button and
 the home's hold region (StopWatch talk key, ESP-Mosaico AI, Watcher wheel
@@ -963,8 +967,10 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   admission).
 - A build that draws on no screen (neither the full UI nor a Link display
   backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
-  XVF3800, adds `"screen": false` to the admission record. A build with a
-  screen leaves the key out; nothing sends `true`.
+  XVF3800, adds `"screen": false` to the admission record, and so does the full
+  UI on a headless board (`CONFIG_MUSE_HEADLESS`, the Atom VoiceS3R: drawn into
+  memory nothing shows). A build with a screen leaves the key out; nothing
+  sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
   With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
   the quiet and length limits below, for each call
@@ -1065,6 +1071,18 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   board's press gestures, the StopWatch's push-to-talk ones included: for a
   device's own wake word, say. Ask for one with `muse_input_call()` (any
   task), which also wakes the screen and a voice task resting on battery.
+  On the full UI `CONFIG_MUSE_WAKEWORD_STARTS_CALL` (off by default;
+  `MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`,
+  `devices/sdkconfig.muse-realtime-voice`) makes the wake word ask for one in
+  place of a voice note (`muse_wakeword_glue.c`), so Muse answers aloud: a
+  voice note's reply is a caption in silence. The call starts at the wake, not
+  once speech follows it, so a false wake streams the mic until the call ends
+  (the idle limit in quiet, the length limit while speech keeps it going).
+  The wake's ask (`muse_input_call_wake()`) carries the disable generation:
+  turning listening off (Settings, `wake.off`, Muse's `wakeword.disable`)
+  drops the call wherever it waits to start and hangs it up once it runs, as
+  for a hands-free note. A wake on a locked gadget starts no note in the call's
+  place. Tested on the SenseCAP Watcher.
   A locked gadget starts no call: the keypad opens with "Unlock to call", as
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a
@@ -2971,7 +2989,9 @@ its constants.
   voice is up too, and take the same `vol=N` / `vol=saved` / `vol?` on their
   USB console (`voice_volume_word`, RAM only, the ring showing it; the dial
   or `voice.configure` ends it). `test_muse_ptt_ui`'s
-  `test_bench_volume_is_ram_only` runs the counting.
+  `test_bench_volume_is_ram_only` runs the counting. A microphone-only
+  board (the ESP32-S3 N16R8 + INMP441: `CONFIG_HOMEHUB_VOICE_SPEAKER` off)
+  offers neither.
 - **Advertising interval (`main/adv_pace.h`):** once set
   up, the musegadgets advertisement goes fast (30-50 ms, itvl 48-80) for 30 s
   after boot, after a disconnect (from the link's loss) and after a talk
@@ -4061,15 +4081,24 @@ For app authoring and the guide to send Muse, see
   Sleep when charged is hidden, and so is Sleep now while it holds (its
   click goes to sleep only through `muse_state_sleep_unless_usb()`, checked
   and set under the lock the USB readings take: `muse_state_usb_hold()`). Its timeout counts on battery, from the reading that
-  first shows the unplug (input scenario 41).
+  first shows the unplug (input scenario 41). A headless board
+  (`CONFIG_MUSE_HEADLESS`, the Atom VoiceS3R) never sleeps its screen, which
+  nobody sees, whoever asks, so a tap of its talk key after the timeout starts
+  a call as on a lit screen, never a wake alone (voice scenario 360). It has no
+  wake word and registers no `display.*` commands either
+  (`tests/test_m5stack_voices3r.py`).
 - The panel during a turn (`muse_input.c` `check_sleep`): a turn the
   gadget started (its talk press; `muse_state_own_turn()`) keeps the panel
   lit through thinking and responding until done, and the sleep timer starts
   again at done or error. A client's start_mic wakes a dark panel as its
   capture starts (the ring in sight), and nothing sleeps while the mic
-  captures; the phone's assistant_state alone never wakes a dark panel nor
-  holds a lit one past its usual timeout (the user may be chatting on the
-  phone). A reply on the gadget, a client's stream_audio reaching the
+  captures or a call is up: not the timeout, a button, the console, the
+  Watcher camera build's click, nor Settings > Display > Sleep now or the
+  button menu's (muse_state refuses every sleep while `muse_input.c`'s
+  `mic_live()` says so: `muse_state_set_sleep_veto()`); a call that comes up on a
+  dark screen lights it. The phone's assistant_state alone never wakes a
+  dark panel nor holds a lit one past its usual timeout (the user may be
+  chatting on the phone). A reply on the gadget, a client's stream_audio reaching the
   speaker or subtitles' band on screen (`muse_voice_reply_holds_panel()`),
   holds a lit panel the same way until it ends, then the usual timeout runs
   from its end; it never wakes a dark one. Subtitles' state 1 wakes it

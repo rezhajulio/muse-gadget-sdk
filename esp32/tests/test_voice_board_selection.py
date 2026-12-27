@@ -30,6 +30,7 @@ PRODUCT_SOURCES = {
     "RESPEAKER_XVF3800": "voice_board_xvf3800.c;xvf3800.c",
     "SATELLITE1": "voice_board_satellite1.c",
     "WAVESHARE_154G": "voice_board_waveshare_154g.c",
+    "ESP32_S3_N16R8_INMP441": "voice_board_esp32_s3_n16r8_inmp441.c",
 }
 PRODUCT_STATUS = {
     "VOICE_PE": "VOICE_RING",
@@ -37,6 +38,7 @@ PRODUCT_STATUS = {
     "RESPEAKER_XVF3800": "NONE",
     "SATELLITE1": "SATELLITE1",
     "WAVESHARE_154G": "WAVESHARE_EPD154G",
+    "ESP32_S3_N16R8_INMP441": "DEVKIT_GPIO27",
 }
 
 
@@ -112,6 +114,10 @@ class VoiceBoardSelectionTests(unittest.TestCase):
             ("WAVESHARE_154G", status)
             for status in (None, "NONE", "VOICE_RING", "RESPEAKER_LITE")
         ]
+        cases += [
+            ("ESP32_S3_N16R8_INMP441", status)
+            for status in (None, "NONE", "VOICE_RING", "RESPEAKER_LITE")
+        ]
         for product, status in cases:
             with self.subTest(product=product, status=status):
                 self.run_selector(
@@ -168,6 +174,7 @@ class VoiceBoardSelectionTests(unittest.TestCase):
             ["bash", str(helper), "--help"], capture_output=True, text=True, timeout=10
         )
         self.assertEqual(usage.returncode, 0, usage.stdout + usage.stderr)
+        workflow = (ROOT.parent / ".github" / "workflows" / "esp32.yml").read_text()
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             fake_idf = tmp / "idf.py"
@@ -181,6 +188,7 @@ class VoiceBoardSelectionTests(unittest.TestCase):
                 "seeed-respeaker-lite",
                 "seeed-respeaker-xvf3800",
                 "satellite1",
+                "esp32-s3-n16r8-inmp441",
             ):
                 with self.subTest(board=board):
                     self.assertIn(board, usage.stdout)
@@ -207,6 +215,16 @@ class VoiceBoardSelectionTests(unittest.TestCase):
                             f"sdkconfig.defaults;devices/sdkconfig.{board}",
                             "build",
                         ],
+                    )
+                    # CI builds it with the same target and overlays.
+                    row = re.search(
+                        rf"- board: {re.escape(board)}\n\s+target: (\S+)\n\s+overlays: \"([^\"]*)\"",
+                        workflow,
+                    )
+                    self.assertIsNotNone(row, f"CI builds {board}")
+                    self.assertEqual(
+                        [row.group(1), "sdkconfig.defaults" + row.group(2)],
+                        ["esp32s3", f"sdkconfig.defaults;devices/sdkconfig.{board}"],
                     )
 
 

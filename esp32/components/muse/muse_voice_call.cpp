@@ -106,8 +106,9 @@ static const char *TAG = "muse_call";
 #else
 #define GREETING false
 #endif
-/* The build draws on a screen: the full UI, or one of Link's display backends. */
-#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_DISPLAY
+/* The build draws on a screen: the full UI on a screen someone sees (not a headless board's, drawn into memory
+ * nothing shows: CONFIG_MUSE_HEADLESS), or one of Link's display backends. */
+#if (CONFIG_MUSE_ENABLED && !CONFIG_MUSE_HEADLESS) || CONFIG_HOMEHUB_DISPLAY
 #define SCREEN true
 #else
 #define SCREEN false

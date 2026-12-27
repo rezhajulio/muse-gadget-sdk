@@ -169,6 +169,8 @@ static uint32_t s_up_seq, s_aux_up_seq, s_enter_up_seq, s_escape_up_seq;
 /* The talk press being handled is a touch's (s_up_seq from the touch's own reads): it counts once the touch has been
  * read under the showing, never waiting for the keys' read (muse_link_touch_press). */
 static bool s_up_touch;
+/* This poll's own keys reported the talk key's press (the input task's poll_keys), not posted yet (post). */
+static bool s_key_talk_press;
 
 static bool talk_confirm_press(void)
 {
@@ -526,6 +528,14 @@ static void post(muse_ptt_t type, bool wake)
 {
     muse_input_event_t ev = { .type = type, .wake = wake, .epoch = muse_input_call_epoch(),
                               .at_us = s_post_at_us ? s_post_at_us : esp_timer_get_time() };
+    if (type == MUSE_PTT_DOWN && s_key_talk_press) {
+        /* The board key's own press, on a board that reports a release later than a press
+         * (muse_board_t.release_lag_ms): its hold counts from that much after its edge, so its release, seen as late,
+         * ends a press as long as it was held, and a tap stays a tap. A press with a time of its own (the wheel's, a
+         * pad's) and a touch's keep theirs. */
+        if (!s_post_at_us && !s_up_touch) ev.at_us += muse_board->release_lag_ms * 1000LL;
+        s_key_talk_press = false;
+    }
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
     ev.touch = type == MUSE_PTT_DOWN && s_post_touch;
 #endif
@@ -735,10 +745,32 @@ static void restart(void)
     muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off the input task's stack */
 }
 
+/* A live mic: a recording note, a call or any capture (the mic ring on). It keeps the screen, and the ring on it, in
+ * sight whoever asks it to sleep: muse_state refuses every sleep while this says so (muse_state_set_sleep_veto, from
+ * muse_input_start), Settings > Display > Sleep now and the menu's included, as check_sleep() does for auto-sleep. */
+static bool mic_live(void)
+{
+    return NOTE_TOGGLED() || muse_voice_in_call() || muse_mic_ring_on();
+}
+
+/* A board whose screen nobody sees (CONFIG_MUSE_HEADLESS: the UI drawn into memory nothing shows) never sleeps it: a
+ * sleep there darkens nothing, and the next talk press would only wake it, a tap starting no call. */
+#if CONFIG_MUSE_HEADLESS
+#define HEADLESS true
+#else
+#define HEADLESS false
+#endif
+
+/* No sleep, whoever asks (muse_state_set_sleep_veto, from muse_input_start): a headless board, or a live mic. */
+static bool sleep_refused(void)
+{
+    return HEADLESS || mic_live();
+}
+
 static void set_asleep(bool asleep, const char *why)
 {
-    if (asleep && NOTE_TOGGLED()) {
-        return;   /* never hide a recording note */
+    if (asleep && sleep_refused()) {
+        return;   /* muse_state refuses it too: no "sleeping" line, nor a review closed for it */
     }
     if (asleep != muse_state_asleep()) {
         ESP_LOGI(TAG, "%s (%s)", asleep ? "sleeping" : "waking", why);
@@ -1309,7 +1341,13 @@ static void watcher_buttons(unsigned ev)
         set_asleep(false, "wheel click");
     } else if (action == MUSE_WHEEL_TALK_DOWN) {
         muse_review_close();
+#if CONFIG_MUSE_REALTIME_VOICE
+        /* With live calls the press goes out with the wheel's decision's own time: letting go within the voice
+         * task's hold threshold of it is the tap that starts a call, as on other boards (devices/README.md). */
+        (void)press_us;
+#else
         s_post_at_us = press_us;   /* the hold threshold counts from the press, not the wheel's decision */
+#endif
         s_up_seq = press_seq;      /* a prompt that showed mid-hold isn't confirmed by it */
         talk_input(MUSE_BTN_TALK_PRESS);
         s_post_at_us = 0;
@@ -1321,12 +1359,22 @@ static void watcher_buttons(unsigned ev)
         talk_button(MUSE_BTN_TALK_RELEASE);
     } else if (action == MUSE_WHEEL_SLEEP) {
         muse_review_close();
-#if CONFIG_MUSE_WATCHER_CAMERA
-        sleep_pending = true;
-        sleep_deadline = now + 350;
-#else
-        set_asleep(true, "wheel click");
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (muse_voice_in_call()) {
+            /* In a call a click hangs up, as the call's caption says, and the screen stays on: never a dark screen
+             * over the call's open mic. If the hang-up can't be queued, post() moves the input epoch, which ends
+             * the call. */
+            post(MUSE_PTT_END_CALL, false);
+        } else
 #endif
+        {
+#if CONFIG_MUSE_WATCHER_CAMERA
+            sleep_pending = true;
+            sleep_deadline = now + 350;
+#else
+            set_asleep(true, "wheel click");
+#endif
+        }
     }
     if ((ev & (MUSE_BTN_REVIEW_PREV | MUSE_BTN_REVIEW_NEXT)) && !wheel.down) {
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -2241,6 +2289,7 @@ static unsigned poll_keys(uint32_t up[PRESS_KEYS])
         own = poll_locked(up);
     }
     xSemaphoreGiveRecursive(s_poll_lock);
+    s_key_talk_press = own & MUSE_BTN_TALK_PRESS;
     return own;
 }
 
@@ -3435,6 +3484,14 @@ static bool console_command(char *line, bool whole)
         return true;
     }
 #if CONFIG_MUSE_MOTION_GESTURES
+#if CONFIG_MUSE_SCREEN_ROTATION
+    if (!strcmp(line, "motion.upright")) {
+        int edge = muse_motion_edge();
+        if (edge >= 0) muse_settings_set_upright(edge);
+        muse_motion_status();
+        return true;
+    }
+#endif
     if (!strcmp(line, "motion")) {
         muse_motion_status();
         return true;
@@ -4018,6 +4075,7 @@ void muse_input_set_console_hook(bool (*hook)(const char *line))
 
 esp_err_t muse_input_start(QueueHandle_t queue)
 {
+    muse_state_set_sleep_veto(sleep_refused);   /* before any call or capture can start */
     s_queue = queue;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     s_post = xQueueCreateStatic(CONSOLE_POST_LINES, CONSOLE_POST_LEN, s_post_buf, &s_post_q);
@@ -4052,7 +4110,9 @@ void muse_input_wake(const char *why)
     }
 }
 
-bool muse_input_call(void)
+/* muse_input_call() and the wake word's muse_input_call_wake(): wake, whether the wake word's, and its disable
+ * generation. */
+static bool ask_call(bool wake, uint32_t disables)
 {
 #if CONFIG_MUSE_REALTIME_VOICE
     if (muse_passcode_locked_at_press()) {
@@ -4061,15 +4121,33 @@ bool muse_input_call(void)
         return false;
     }
     muse_input_event_t ev = { .type = MUSE_PTT_CALL, .epoch = muse_input_call_epoch(), .at_us = esp_timer_get_time() };
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    ev.synthetic = wake;
+    ev.disables = disables;
+#endif
     if (!s_queue || xQueueSend(s_queue, &ev, 0) != pdTRUE) {
         return false;
     }
     muse_input_wake("call");   /* a voice task resting on battery reads its queue once awake */
     return true;
 #else
+    (void)wake;
+    (void)disables;
     return false;   /* no live calls in this build */
 #endif
 }
+
+bool muse_input_call(void)
+{
+    return ask_call(false, 0);
+}
+
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+bool muse_input_call_wake(uint32_t disables)
+{
+    return ask_call(true, disables);
+}
+#endif
 
 void muse_input_keep_lit(const char *why)
 {

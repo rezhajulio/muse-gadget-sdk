@@ -111,6 +111,9 @@ static const char *TAG = "link.led";
 #error "CONFIG_HOMEHUB_LED_STRIP_GPIO is an octal flash/PSRAM pin on this chip"
 #endif
 #define LED_STRIP_LED_COUNT  1
+// With voice, the single LED is voice_render()'s one-pixel ring: recording,
+// thinking and speaking show on it as on the reSpeaker Lite's one LED.
+#define RING_LEDS            1
 #define LED_STRIP_RMT_RES_HZ (10 * 1000 * 1000)
 #elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
 // Home Assistant Voice PE: 12 WS2812 LEDs in a ring, index 0 at the top and
@@ -483,6 +486,20 @@ static bool led_hw_set_color(rgb_t c) {
     if (led_strip_set_pixel(s_strip, 0, c.r, c.g, c.b) != ESP_OK) return false;
     return led_strip_refresh(s_strip) == ESP_OK;
 }
+
+#if CONFIG_HOMEHUB_VOICE
+static bool ring_show(const rgb_t *px) {
+    return led_hw_set_color(px[0]);
+}
+
+// Connected: green, or the faint blue of connected_dark() while it listens
+// for "Hey Muse" (what a ring shows once its green has gone): the one LED
+// shows whether the microphone is listening.
+static void led_hw_set_connected(void) {
+    rgb_t listening = connected_dark();
+    led_hw_set_color(listening.r || listening.g || listening.b ? listening : COLOR_GREEN);
+}
+#endif
 
 static bool led_hw_init(void) {
     led_strip_config_t strip_cfg = {
@@ -1520,7 +1537,7 @@ static bool led_hw_init(void) {
 #endif
 
 #if !CONFIG_HOMEHUB_DISPLAY
-#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
+#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1 || (CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 && CONFIG_HOMEHUB_VOICE))
 static void led_hw_set_connected(void) {
     led_hw_set_color(COLOR_GREEN);
 }
@@ -1618,7 +1635,7 @@ static void led_wait(int ms) {
 #endif
 }
 
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1 || CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27)
 #define VOICE_FRAME_MS 40
 // Three 200 ms flashes.
 #define VOICE_ERROR_FRAMES 30
@@ -1777,7 +1794,7 @@ static void led_task(void *arg) {
         led_wait(200);
         continue;
 #endif
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1 || CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27)
         if (voice_render()) {   // the voice states and the volume win over the bench cue, and over the confirm cue
             continue;           // (cue_covered: a press under them is neither prompt's)
         }
@@ -1897,8 +1914,10 @@ bool led_status_init(void) {
 
     led_hw_set_color(COLOR_ORANGE);
     // 2026-09-20: increase margin; measured only 904 bytes free with a 2048-byte stack.
-#if CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
-    // The RMT ring driver takes about 2 KB of the task's stack per frame.
+#if CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1 \
+    || (CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 && CONFIG_HOMEHUB_VOICE)
+    // The RMT ring driver takes about 2 KB of the task's stack per frame; a voice devkit's LED runs voice_render()
+    // through the same driver.
     const uint32_t stack = 4096;
 #else
     const uint32_t stack = 3072;

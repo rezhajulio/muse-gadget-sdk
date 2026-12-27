@@ -632,6 +632,9 @@ LV_FONT_DECLARE(muse_font_latin_16)
 #if CONFIG_MUSE_CJK_FONT_NOTO
 LV_FONT_DECLARE(muse_font_cjk_noto_16)
 #define LABEL_CJK_FONT muse_font_cjk_noto_16
+#elif CONFIG_MUSE_CJK_FONT_NOTO_TC
+LV_FONT_DECLARE(muse_font_cjk_noto_tc_16)
+#define LABEL_CJK_FONT muse_font_cjk_noto_tc_16
 #elif CONFIG_MUSE_CJK_FONT_24
 LV_FONT_DECLARE(muse_font_cjk_24)
 #define LABEL_CJK_FONT muse_font_cjk_24

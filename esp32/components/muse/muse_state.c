@@ -496,8 +496,26 @@ static void publish_awake(void)
     }
 }
 
+static bool (*volatile s_sleep_veto)(void);
+
+void muse_state_set_sleep_veto(bool (*fn)(void))
+{
+    s_sleep_veto = fn;
+}
+
+/* Every sleep goes through here, whoever asks for it. Outside s_lock: the veto reads other modules' state. A mic
+ * that goes live just after it said no lights the screen itself (a call coming up, a talk press). */
+static bool sleep_vetoed(void)
+{
+    bool (*fn)(void) = s_sleep_veto;
+    return fn && fn();
+}
+
 bool muse_state_sleep_unless_usb(void)
 {
+    if (sleep_vetoed()) {
+        return false;
+    }
     bool expired;
     portENTER_CRITICAL(&s_lock);
     bool hold = usb_hold(&expired);
@@ -558,6 +576,9 @@ float muse_state_idle_secs(void)
 
 void muse_state_set_asleep(bool asleep)
 {
+    if (asleep && sleep_vetoed()) {
+        return;
+    }
     if (!asleep) {
         muse_state_poke();
     }

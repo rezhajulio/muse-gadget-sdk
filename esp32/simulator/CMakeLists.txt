@@ -374,6 +374,33 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
                 TIMEOUT 30)
         endforeach()
     endforeach()
+    # The S3 1.75C's Display > Orientation (CONFIG_MUSE_SCREEN_ROTATION) at every turn: the Wi-Fi image's face
+    # (its button hints, the speaker, read pages, the heard band) and what holds a turn back, there and on the home.
+    foreach(face classic home)
+        add_executable(muse_orientation_${face}_test tests/orientation_harness.c ${caption_sources})
+        target_include_directories(muse_orientation_${face}_test PRIVATE ${caption_includes})
+        target_link_libraries(muse_orientation_${face}_test PRIVATE ${caption_libraries})
+        target_compile_options(muse_orientation_${face}_test PRIVATE ${caption_compile_options})
+        target_compile_definitions(muse_orientation_${face}_test PRIVATE
+            CONFIG_MUSE_MOTION_GESTURES=1 CONFIG_MUSE_SCREEN_ROTATION=1)
+        if(face STREQUAL "classic")
+            target_compile_definitions(muse_orientation_${face}_test PRIVATE TEST_CLASSIC_FACE=1)
+        else()
+            target_include_directories(muse_orientation_${face}_test BEFORE PRIVATE tests/confirm_fakes)
+        endif()
+        if(MUSE_SIM_SANITIZERS)
+            target_link_options(muse_orientation_${face}_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+        add_test(NAME muse_orientation_${face} COMMAND muse_orientation_${face}_test)
+        set(orientation_tests muse_orientation_${face})
+        if(face STREQUAL "classic")
+            add_test(NAME muse_orientation_classic_s3_18 COMMAND muse_orientation_classic_test s3-18)
+            list(APPEND orientation_tests muse_orientation_classic_s3_18)
+        endif()
+        set_tests_properties(${orientation_tests} PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1"
+            TIMEOUT 60)
+    endforeach()
     add_executable(muse_theme_ui_test tests/theme_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_theme.c" "${MUSE_COMPONENT_DIR}/muse_theme_policy.c" "${MUSE_COMPONENT_DIR}/muse_theme_lvgl.c")
     target_include_directories(muse_theme_ui_test PRIVATE ${caption_includes})
@@ -529,6 +556,17 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_options_rectangle COMMAND muse_options_ui_test 320 480 0)
     set_tests_properties(muse_options_ui muse_options_round_466 muse_options_rectangle PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    # Settings > Display > Sleep now in a Wi-Fi call or a capture: the screen stays lit (muse_state's sleep veto).
+    add_executable(muse_sleep_now_test tests/sleep_now_harness.c ${caption_sources})
+    target_include_directories(muse_sleep_now_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_sleep_now_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_sleep_now_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_sleep_now_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_sleep_now COMMAND muse_sleep_now_test)
+    set_tests_properties(muse_sleep_now PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     set_tests_properties(muse_caption_layout PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
     add_executable(muse_latest_reply_test tests/latest_reply_harness.c ${caption_sources}
@@ -545,15 +583,16 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     set_tests_properties(muse_latest_reply PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
     # CJK beside the screen language's letters on reply pages and the home's state line: a Brazilian Portuguese
-    # build with Unifont's CJK, a Vietnamese one with Noto's, and a Portuguese ESP-Mosaico one with its 24 px Korean
+    # build with Unifont's CJK, Vietnamese ones with Noto Sans SC's and TC's, and a Portuguese ESP-Mosaico one with its 24 px Korean
     # (CONFIG_MUSE_CJK_FONT_24). The CJK fonts are data: built once each.
     add_library(muse_sim_cjk_unifont OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_16.c")
     add_library(muse_sim_cjk_noto OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_noto_16.c")
+    add_library(muse_sim_cjk_noto_tc OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_noto_tc_16.c")
     add_library(muse_sim_cjk_24 OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_24.c")
-    foreach(cjk_font muse_sim_cjk_unifont muse_sim_cjk_noto muse_sim_cjk_24)
+    foreach(cjk_font muse_sim_cjk_unifont muse_sim_cjk_noto muse_sim_cjk_noto_tc muse_sim_cjk_24)
         target_link_libraries(${cjk_font} PRIVATE ${MUSE_SIM_LVGL_TARGET})
     endforeach()
-    foreach(lang pt vi pt24)
+    foreach(lang pt vi vi_tc pt24)
         set(lang_board "")
         if(lang STREQUAL "pt")
             set(lang_fonts pt_14 pt_16 pt_20 pt_28)
@@ -564,6 +603,10 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
             set(lang_defs CONFIG_MUSE_UI_LANG_PT_BR=1 CONFIG_MUSE_CJK_FONT_24=1)
             set(cjk_font muse_sim_cjk_24)
             set(lang_board ";MUSE_SIM_BOARD=mosaico")
+        elseif(lang STREQUAL "vi_tc")
+            set(lang_fonts vi_14 vi_20 vi_28)
+            set(lang_defs CONFIG_MUSE_UI_LANG_VI=1 CONFIG_MUSE_CJK_FONT_NOTO_TC=1)
+            set(cjk_font muse_sim_cjk_noto_tc)
         else()
             set(lang_fonts vi_14 vi_20 vi_28)
             set(lang_defs CONFIG_MUSE_UI_LANG_VI=1 CONFIG_MUSE_CJK_FONT_NOTO=1)

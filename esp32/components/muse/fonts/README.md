@@ -83,6 +83,16 @@ fullwidth forms. It has no Hangul, so Korean shows as boxes with it.
 2.004 at a fixed noto-cjk commit, and stops if the download's SHA-256 is not
 the one it names.
 
+`muse_font_cjk_noto_tc_16.c` is its Traditional Chinese counterpart, built in
+instead of Unifont with `CONFIG_MUSE_CJK_FONT_NOTO_TC`: Noto Sans TC Medium at
+16 px, 4 bpp, for CJK punctuation, kana, bopomofo, the 5401 frequently used
+hanzi of Big5 (2073 of which GB2312, and so the font above, lacks) and the
+fullwidth forms, about 770 KB of flash. It has no Hangul, and most
+Simplified-only hanzi show as boxes with it.
+`tools/muse/gen_cjk_noto_tc_font.sh` regenerates it from Noto Sans TC Medium
+2.004 at the same noto-cjk commit, and stops if the download's SHA-256 is not
+the one it names.
+
 `muse_font_cjk_24.c` is the ESP-Mosaico's 24 px Korean caption font, built
 in instead of Unifont with `CONFIG_MUSE_CJK_FONT_24` (which needs
 `CONFIG_MUSE_CJK_FONT`, excludes `CONFIG_MUSE_CJK_FONT_NOTO` and is offered
@@ -100,9 +110,9 @@ make the line box much taller. About 1.5 MB of flash.
 KR Medium at the same noto-cjk commit, stops if the download's SHA-256 or
 lv_font_conv's line metrics change, and leaves the font as it was on failure.
 
-Noto Sans SC and Noto Sans KR are by Adobe and Google
+Noto Sans SC, Noto Sans TC and Noto Sans KR are by Adobe and Google
 (https://github.com/notofonts/noto-cjk), licensed under the SIL Open Font
-License, version 1.1. The two Noto files here are conversions of unaltered
+License, version 1.1. The three Noto files here are conversions of unaltered
 subsets of those fonts; they carry Adobe's copyright notice, and
 `LICENSE-noto-cjk.txt` has the license in full, as noto-cjk gives them.
 (`licenses/LICENSE-noto-sans-sc.txt`, for the OLIGHKER's

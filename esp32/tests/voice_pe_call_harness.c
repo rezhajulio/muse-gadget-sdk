@@ -301,6 +301,7 @@ void mg_voice_face(const char *what) { (void)what; }
 /* "Hey Muse" on this path: main/wake_word.c (its own object) over these fakes, and voice.c's listen and
  * hands-free note around it. */
 #include "esp_app_desc.h"
+#include "muse_settings.h"   /* muse_settings_wakeword_on(): main/wake_word.c's on this path */
 #include "muse_wakeword_glue.h"
 #include "nvs.h"
 #include "ww_runner.h"
@@ -438,6 +439,31 @@ static int wake_case(int which)
         s_fail_on_read = s_reads + 1;
         assert(wake_word_wait() == WAKE_WAIT_ERROR);
         printf("ok no press: idle, a failed mic: error\n");
+        return 0;
+    }
+    if (which == 32) {
+        /* Listening is off until someone at the device turns it on, whatever the store holds that isn't that: no
+         * entry (a fresh flash, an owner reset's sweep, an off saved by older firmware), a store that can't be
+         * opened or read, or a 0. On saves 1, and off erases the entry, as the full UI keeps the key. */
+        assert(!muse_settings_wakeword_on());
+        s_nvs_ww = 1;
+        s_nvs_fails = true;
+        assert(!muse_settings_wakeword_on());
+        s_nvs_fails = false;
+        s_nvs_ww = 0;
+        assert(!muse_settings_wakeword_on());
+        s_nvs_ww = 1;
+        assert(muse_settings_wakeword_on());
+        s_nvs_ww = -1;
+        assert(wake_word_init() && !wake_word_enabled());
+        assert(wake_word_console("wake.on") && wake_word_enabled() && s_nvs_ww == 1);
+        assert(wake_word_console("wake.off") && !wake_word_enabled() && s_nvs_ww == -1);
+        /* An owner reset: listening off at once, then the sweep erases what's left; the next boot reads it off. */
+        assert(wake_word_console("wake.on") && s_nvs_ww == 1);
+        muse_wakeword_set_enabled(false);
+        s_nvs_ww = -1;
+        assert(!wake_word_enabled() && !muse_settings_wakeword_on());
+        printf("ok off unless turned on: no entry, unreadable, 0; off erases\n");
         return 0;
     }
     listening_on();
@@ -709,7 +735,7 @@ int main(int argc, char **argv)
         return 0;
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
-    } else if (which >= 20 && which <= 31) {
+    } else if (which >= 20 && which <= 32) {
         return wake_case(which);
 #endif
     } else {

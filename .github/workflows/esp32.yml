@@ -360,7 +360,7 @@ jobs:
           # The opt-in "Hey Muse" wake word (not on the web flasher).
           - board: muse-sensecap-watcher-wakeword
             target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher;devices/sdkconfig.muse-wakeword"
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher;devices/sdkconfig.muse-wakeword;devices/sdkconfig.muse-sensecap-watcher-wakeword"
           - board: muse-waveshare-s3-175c-power-test
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.muse-waveshare-s3-175c-power-test"
@@ -494,9 +494,10 @@ jobs:
           - board: muse-m5stack-cardputer-v11
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11"
-          # The opt-in CJK caption font (sdkconfig.muse-cjk and -cjk-noto): Unifont
-          # on an LVGL board, Noto on an LVGL board, and the e-paper UI, which
-          # keeps Unifont under the Noto overlay.
+          # The opt-in CJK caption font (sdkconfig.muse-cjk, -cjk-noto and
+          # -cjk-noto-tc): Unifont on an LVGL board, Noto Sans SC and TC on
+          # LVGL boards, and the e-paper UI, which keeps Unifont under the Noto
+          # overlay.
           - board: muse-atk-dnesp32s3-box-cjk
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-atk-dnesp32s3-box;devices/sdkconfig.muse-cjk"
@@ -506,6 +507,9 @@ jobs:
           - board: muse-seeed-wio-tracker-l2-cjk-noto
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2;devices/sdkconfig.muse-cjk-noto"
+          - board: muse-ai-passport-cjk-noto-tc
+            target: esp32c3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport;devices/sdkconfig.muse-cjk-noto-tc"
           - board: reterminal-e1002-daily
             target: esp32s3
             overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
@@ -518,9 +522,21 @@ jobs:
           - board: muse-waveshare-s3-18-wifi-portal
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-18;devices/sdkconfig.muse-waveshare-s3-18-wifi-portal"
+          - board: muse-waveshare-s3-175-wifi-portal
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175;devices/sdkconfig.muse-waveshare-s3-175-wifi-portal"
+          - board: muse-waveshare-s3-175c-wifi-portal
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.muse-waveshare-s3-175c-wifi-portal"
           - board: muse-m5stack-tab5
             target: esp32p4
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-tab5"
+          - board: muse-m5stack-voices3r
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-voices3r"
+          - board: esp32-s3-n16r8-inmp441
+            target: esp32s3
+            overlays: ";devices/sdkconfig.esp32-s3-n16r8-inmp441"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)

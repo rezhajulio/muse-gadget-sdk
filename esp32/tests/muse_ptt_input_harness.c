@@ -625,9 +625,10 @@ int main(int argc,char **argv) {
         muse_board=&stopwatch_board;
         call=true; blue(); polls(DOUBLE_TICKS*2);
         assert(stopwatch ? (ends()==1 && speaker_toggles==0) : (!queue.n && speaker_toggles==1));
-        /* Legacy AUX boards: a press in a call still sleeps (no call role). */
+        /* Legacy AUX boards: no call role, so a press in a call posts nothing, and it doesn't darken the screen
+         * over the call's mic either (set_asleep). */
         muse_board=&board; queue.n=0;
-        tap(); ticks(DOUBLE_TICKS*2); assert(!queue.n && slept==1);
+        tap(); ticks(DOUBLE_TICKS*2); assert(!queue.n && !slept && !asleep);
     } else if(scenario==10) {
         /* A talk press within a call is a new hold, not a pending call. */
         muse_board=&stopwatch_board;
@@ -659,11 +660,13 @@ int main(int argc,char **argv) {
         assert(stopwatch ? muse_input_call_epoch()!=epoch : muse_input_call_epoch()==epoch);
         assert(!(atomic_load(&s_call_pending)!=0));
     } else if(scenario==12) {
-        /* Screen asleep mid-call (red short press): blue wakes it and hangs up. */
+        /* Red's short press in a call leaves the screen on over the call's mic. On a screen dark anyway (put out
+         * before the call came up), blue wakes it and hangs up. */
         muse_board=&stopwatch_board;
         call=true;
         dedicated_buttons(MUSE_BTN_POWER_PRESS); dedicated_buttons(MUSE_BTN_POWER_RELEASE);
-        assert(asleep && !queue.n);   /* the call goes on with the screen off */
+        assert(!asleep && !queue.n && !slept);
+        asleep=true;
         blue(); assert(stopwatch ? (!asleep && ends()==1 && speaker_toggles==0) : (!asleep && speaker_toggles==0));
     } else if(scenario==13) {
         /* Red held in a call: the talk hold is released and the call ended

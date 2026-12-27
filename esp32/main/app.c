@@ -5296,7 +5296,7 @@ static cJSON *on_ws_command(
         return async;
     }
 #endif
-#if CONFIG_HOMEHUB_VOICE
+#if CONFIG_HOMEHUB_VOICE_SPEAKER
     if (strcmp(command, "voice.configure") == 0) {
         return voice_configure_command(params);
     }

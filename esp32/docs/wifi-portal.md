@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Add Wi-Fi from a phone
 
-The Waveshare ESP32-S3-Touch-AMOLED-1.8 can host a setup page whether
-it is online or offline. Your phone needs a camera or a Wi-Fi settings
+The Waveshare ESP32-S3-Touch-AMOLED-1.8, 1.75 and 1.75C can host a setup page
+whether the gadget is online or offline. Your phone needs a camera or a Wi-Fi settings
 screen and a browser with JavaScript. You can still use the gadget keyboard.
 
 ## Connect
@@ -47,7 +47,7 @@ provide an IP address without granting internet access.
 
 ## Build and test
 
-In a Waveshare S3-18 build, enable **Muse → Set up Wi-Fi with a phone**
+For these three boards, enable **Muse → Set up Wi-Fi with a phone**
 in menuconfig or use the optional CI overlay below. This is off by default.
 It selects LVGL QR support and requires PSRAM, SoftAP and the DHCP server.
 Run from `esp32/` with a fresh build directory.
@@ -57,6 +57,12 @@ idf.py -B build-phone -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-phone/sdkconfig \
   -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-18;devices/sdkconfig.muse-waveshare-s3-18-wifi-portal" build
 python3 tests/test_wifi_portal.py
 ```
+
+For a round board replace both occurrences of `s3-18` in the build command with
+`s3-175` (16 MiB) or `s3-175c` (32 MiB). Use the board marking to choose.
+On the round screen scroll the setup list to see the hotspot details below
+the QR code. Check that the code scans and that scrolling to Join does not
+approve a proposal until you tap the button.
 
 The host tests use a C compiler and Node.js. They cover the embedded page,
 DNS, fragmented HTTP and refused requests on loopback, confirmation and expiry,

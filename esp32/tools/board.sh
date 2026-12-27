@@ -54,6 +54,8 @@
 #   c6-nopsram ESP32-C6 devkit without PSRAM (status LED on GPIO8, no display)
 #   espressif-s3-devkitc-1
 #              ESP32-S3-DevKitC-1 v1.1 N8R8 (status LED, no display)
+#   esp32-s3-n16r8-inmp441
+#              ESP32-S3 N16R8 dev board + INMP441 mic (push-to-talk, no display)
 #   waveshare-c6-lcd-147
 #              Waveshare ESP32-C6-LCD-1.47 with a 172x320 status screen
 #   waveshare-s3-epaper-154
@@ -68,7 +70,7 @@
 set -euo pipefail
 umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
-usage() { sed -n '16,67p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac
@@ -153,6 +155,13 @@ case "$BOARD" in
     # The "ESP32-S3 USB Port", the chip's own USB-Serial-JTAG. The
     # USB-to-UART port works too; pass it explicitly.
     PORTS="/dev/cu.usbmodem* /dev/ttyACM*"
+    ;;
+  esp32-s3-n16r8-inmp441)
+    TARGET=esp32s3
+    DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
+    # Two USB ports, the chip's own USB-Serial-JTAG and a USB-UART bridge;
+    # with both plugged in, pass the port explicitly.
+    PORTS="/dev/cu.usbmodem* /dev/ttyACM* /dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
     ;;
   waveshare-s3-epaper-154|waveshare-s3-epaper-154g|waveshare-s3-lcd-35)
     TARGET=esp32s3

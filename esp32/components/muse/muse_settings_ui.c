@@ -60,6 +60,10 @@
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_settings.h"
+#if CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_motion.h"
+#include "muse_rotation.h"
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #endif
@@ -2494,11 +2498,49 @@ static void on_face_quiet_sw(lv_event_t *e)
 }
 #endif
 
+#if CONFIG_MUSE_SCREEN_ROTATION
+static lv_obj_t *s_angle_label, *s_upright_label;
+
+static void show_angle(void)
+{
+    static const char *const names[] = {"Upright", "90°", "180°", "270°", "Auto"};
+    lv_label_set_text(s_angle_label, names[muse_settings_orientation()]);
+}
+
+static void on_angle(lv_event_t *e)
+{
+    (void)e;
+    int next = (muse_settings_orientation() + 1) % (MUSE_ROTATE_AUTO + 1);
+    if (!muse_board->round && (next & 1)) ++next;
+    muse_settings_set_orientation(next);
+    show_angle();
+    lv_label_set_text(s_upright_label, "Set upright");
+}
+
+static void on_upright(lv_event_t *e)
+{
+    (void)e;
+    int edge = muse_motion_edge();
+    if (muse_settings_orientation() != MUSE_ROTATE_AUTO || edge < 0) {
+        lv_label_set_text(s_upright_label, "Use Auto and hold upright");
+        return;
+    }
+    muse_settings_set_upright(edge);
+    lv_label_set_text(s_upright_label, "Upright saved");
+}
+#endif
+
 static void build_sleep_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_sleep = page(tile, "Display", true, &list);
     s_sleep_shown = -1;
+#if CONFIG_MUSE_SCREEN_ROTATION
+    row(list, NULL, "Orientation", &s_angle_label, on_angle, NULL);
+    show_angle();
+    button(list, "Set upright", COLOR_ACCENT, on_upright, &s_upright_label);
+    note(list, "In Auto, hold the screen upright for one second, then tap Set upright.");
+#endif
     if (!muse_board->epaper) {
         s_bright_sl = slider(list, "Brightness", muse_settings_brightness_min(), 100, muse_settings_brightness(), &s_bright_val,
                              on_bright);
