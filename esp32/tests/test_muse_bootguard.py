@@ -455,7 +455,7 @@ class WiringTest(unittest.TestCase):
         # that declares one reads it raw (no button poll, LVGL or touch); a board without one (or one listed here,
         # whose key a gadget can't read raw from the boot's start) recovers over USB.
         no_key = {
-            "board_m5stack_core2.c": "touch buttons and PWR, which only the AXP192 sees",
+            "board_m5stack_core2.c": "touch buttons and PWR, which only the PMU (AXP192 or AXP2101) sees",
             "board_m5stack_cores3.c": "PWR only, which only the AXP2101 sees",
             "board_waveshare_s3_lcd7.c": "BOOT (GPIO0) is on the RGB panel bus",
             "board_waveshare_s3_lcd128.c": "touch only",

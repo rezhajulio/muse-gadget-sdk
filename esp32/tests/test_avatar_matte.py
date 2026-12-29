@@ -200,7 +200,7 @@ class AvatarMatte(unittest.TestCase):
                          [MUSE/'muse_avatar_matte.c',MUSE/'muse_pixel_art.c'],
                          '#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
 
-    def test_s3_18_refresh_rechecks_internal_ram_after_parking_a_clip(self):
+    def test_waveshare_refresh_rechecks_internal_ram_after_parking_a_clip(self):
         source=(ROOT/'main/avatar_sync.c').read_text()
         body='\n'.join(function(source, name) for name in
                        ('static bool busy_with_reserve(', 'static bool busy(', 'static bool begin_refresh('))
@@ -209,8 +209,7 @@ class AvatarMatte(unittest.TestCase):
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define CONFIG_MUSE_BOARD_WAVESHARE_S3_18 1
-#define CONFIG_MUSE_AVATAR_ANIMATIONS 1
+#include "sdkconfig.h"
 #define MALLOC_CAP_INTERNAL 1
 #define MALLOC_CAP_8BIT 2
 typedef enum { MUSE_MODE_IDLE, MUSE_MODE_LISTENING, MUSE_MODE_SPEAKING, MUSE_MODE_THINKING } muse_mode_t;
@@ -220,11 +219,11 @@ static unsigned pauses;
 static muse_mode_t muse_state_mode(void *p) {(void)p;return MUSE_MODE_IDLE;}
 static bool muse_voice_in_call(void) {return call;}
 static bool image_fetch_busy(void) {return false;}
-static bool muse_state_asleep(void) {return asleep;}
+static __attribute__((unused)) bool muse_state_asleep(void) {return asleep;}
 static bool noise_tx_has_dma_headroom(void *p) {(void)p;return dma;}
 static bool noise_tx_has_contiguous_dma_headroom(void) {return true;}
 static size_t heap_caps_get_free_size(unsigned caps) {assert(caps==3);return ram;}
-static int64_t esp_timer_get_time(void) {return 1000;}
+static __attribute__((unused)) int64_t esp_timer_get_time(void) {return 1000;}
 static bool playing=true;   /* the clip worker running: its stack, task and decoder blocks, given back by a yield */
 static __attribute__((unused)) bool muse_avatar_motion_playing(void) {return playing;}
 static void motion_yield_begin(void) {assert(!held);held=true;pauses++;ram+=released;}
@@ -232,6 +231,14 @@ static void motion_yield_end(void) {assert(held);held=false;ram-=released;}
 """ + body + r"""
 int main(void) {
     int64_t next=0;
+#if !PARKS
+    /* Another board: a playing clip under the reserve isn't parked; the refresh waits for RAM as before. */
+    ram=47*1024;released=7*1024;
+    assert(busy() && !begin_refresh(&next) && !held && pauses==0 && next==0);
+    ram=60*1024;assert(begin_refresh(&next) && held && pauses==1);
+    motion_yield_end();
+    return 0;
+#endif
     /* A playing clip holds internal RAM under the reserve: parked, the reserve holds. */
     ram=47*1024;released=7*1024;
     assert(busy() && begin_refresh(&next) && held && !busy() && pauses==1);
@@ -256,7 +263,12 @@ int main(void) {
     asleep=true;assert(!begin_refresh(&next) && !held);
 }
 """
-        self.compile_run(code)
+        # begin_refresh() compiles as avatar_sync.c has it; only the configuration says which board this is. The
+        # S3-206 builds clips too, without the park.
+        for board, parks in (("18", 1), ("175", 1), ("175C", 1), ("206", 0)):
+            with self.subTest(board=board):
+                self.compile_run(code, defines=f"#define CONFIG_MUSE_BOARD_WAVESHARE_S3_{board} 1\n"
+                                 f"#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n#define PARKS {parks}\n")
 
     def test_actual_cache_load_backoff_is_not_marked_done_after_failure(self):
         source=(ROOT/'main/avatar_sync.c').read_text()

@@ -93,7 +93,6 @@ if(NOT MUSE_SIM_SDL_TARGET)
         SDL2
         URL "https://github.com/libsdl-org/SDL/archive/refs/tags/release-${MUSE_SIM_SDL_FETCH_VERSION}.tar.gz"
         URL_HASH "SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(SDL2)
     set(MUSE_SIM_SDL_TARGET SDL2::SDL2-static)
@@ -169,7 +168,6 @@ else()
         lvgl
         URL "https://github.com/lvgl/lvgl/archive/refs/tags/v${MUSE_SIM_LVGL_VERSION}.tar.gz"
         URL_HASH "SHA256=b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(lvgl)
     set(MUSE_SIM_LVGL_TARGET lvgl::lvgl)
@@ -430,6 +428,19 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_status_label_round_240 COMMAND muse_status_label_test 240 240 1)
     add_test(NAME muse_status_label_320x240 COMMAND muse_status_label_test 320 240 0)
     set_tests_properties(muse_status_label muse_status_label_round_240 muse_status_label_320x240 PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    # A live call's captions: the page its reply comes in for the screen, and the caption under Muse after a reply.
+    add_executable(muse_call_captions_test tests/call_caption_harness.c ${caption_sources})
+    target_include_directories(muse_call_captions_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_call_captions_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_call_captions_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_call_captions_test PRIVATE CONFIG_MUSE_REALTIME_VOICE=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_call_captions_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_call_captions COMMAND muse_call_captions_test)
+    add_test(NAME muse_call_captions_320x240 COMMAND muse_call_captions_test 320 240 0)
+    set_tests_properties(muse_call_captions muse_call_captions_320x240 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_ui_test tests/avatar_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")

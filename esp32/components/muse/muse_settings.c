@@ -96,7 +96,7 @@ static int s_brightness_min = 10;   /* muse_settings_set_brightness_min */
 static atomic_bool s_voice_notes;
 #if CONFIG_MUSE_MOTION_GESTURES
 #if CONFIG_MUSE_SCREEN_ROTATION
-static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright;
+static atomic_int s_rotation = MUSE_ROTATE_AUTO, s_upright = MUSE_DEFAULT_UPRIGHT;
 #endif
 static atomic_bool s_lift_wake, s_face_down_quiet;
 #endif

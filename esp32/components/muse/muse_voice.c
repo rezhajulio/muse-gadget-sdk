@@ -283,6 +283,7 @@ const char *muse_voice_where(uint32_t *ms)
  * behind it); a shorter one is a tap and sends nothing. */
 #define HOLD_MS 250
 #define MIN_HELD_FRAMES (MUSE_AUDIO_RATE * HOLD_MS / 1000)   /* shorter presses are taps, not speech */
+#define NOTE_MIN_FRAMES (MUSE_AUDIO_RATE * MUSE_CHAT_NOTE_MIN_MS / 1000)   /* a shorter note is never sent */
 #define BUZZ_MS 100     /* ptt_buzz_duration_ms's default (mgcommands.h) */
 #define BUZZ_PCT 80     /* ptt_buzz_volume_percent's default */
 #if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || CONFIG_MUSE_BOARD_AI_PASSPORT
@@ -1967,6 +1968,15 @@ static void drop_unsendable(muse_chat_fail_t why, bool quiet)
 /* Saves the note just recorded to send later. `tried`: Muse failed it, so it waits out the backoff. */
 static void hold_rec(bool tried)
 {
+    if (s_rec_n < NOTE_MIN_FRAMES) {   /* never goes: saved, it would only hold up the notes behind it */
+        drop_rec();
+        if (s_capture_failed) {
+            go_idle("Microphone error, try again");   /* never a tap (#311) */
+        } else {
+            too_short("Hold to talk");
+        }
+        return;
+    }
 #if CONFIG_MUSE_RESEND_NOTES
     if (s_rec_n && !make_room(s_rec_n)) {
         drop_rec();
@@ -1977,11 +1987,6 @@ static void hold_rec(bool tried)
     if (s_held_count >= HELD_MAX) {   /* can_record() leaves room: not expected */
         drop_rec();
         go_idle("Couldn't save the note");
-        return;
-    }
-    if (!s_rec_n) {   /* nothing captured: realloc to 0 would free s_rec and return NULL */
-        drop_rec();
-        too_short("Hold to talk");
         return;
     }
     int16_t *pcm = heap_caps_realloc(s_rec, s_rec_n * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2347,6 +2352,7 @@ void muse_voice_set_duplex_gate(bool on)
 #define CALL_SPEAKER_LAG_US 120000
 #define CALL_TAIL_US 300000
 #define CALL_AEC_CONVERGE_US 1000000   /* full duplex: the mic shut while the echo canceller converges on a new reply */
+#define CALL_REPLY_QUIET_US 3000000    /* hands-free: a reply whose end never comes holds this long past its last sound or word */
 #define CALL_DUPLEX_DUCK_Q8 8          /* full duplex, the talker gate on: the residue at 8/256 (-30 dB) */
 #define CALL_ENDED_HINT_MS 10000
 #define CALL_END_WAIT_US (20LL * 1000000)   /* hung up: wait this long for the call to wind down */
@@ -2453,7 +2459,7 @@ static void run_call(bool ptt, size_t waking_chunks)
     s_call_kept = false;   /* any call answers one asked for */
     static int16_t out[MUSE_AUDIO_CHUNK];
     static const int16_t silence[MUSE_AUDIO_CHUNK];
-    char text[96] = "";
+    char text[MUSE_VOICE_CALL_PAGE_MAX + 1] = "";   /* a reply's page (muse_voice_call_set_page) */
     call_ui_t c = { .ptt = ptt, .held = ptt, .input_epoch = s_press_input_epoch, .asked = s_call_asked };
     s_call_asked = (muse_input_event_t){ .type = MUSE_PTT_DOWN };   /* the next call is a press's unless it's asked */
     /* Hands-free on an echo-cancelled board: full duplex (the caller can barge in on a reply). The canceller's first
@@ -2465,6 +2471,13 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_talk_reset(&c.talk);
     bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
+    /* Hands-free: Muse's reply, from its first word or sound until it's over
+     * (muse_voice_call_reply_done), the speaker quiet and the last page shown,
+     * or CALL_REPLY_QUIET_US of that quiet with no word of its end. SPEAKING
+     * holds through its pauses, and in half duplex the mic stays shut through
+     * them. The ring isn't the reply's: it follows the mic alone. */
+    bool reply_turn = false;
+    int64_t reply_heard_at = 0;   /* the reply last sounded, or a caption of it was up */
     int64_t say_again_until = 0;   /* CAPTION_SAY_AGAIN shows (a hint) until then */
     unsigned say_again_press = 0;  /* the press it came in; a later one clears it */
 #if CONFIG_LV_USE_SNAPSHOT
@@ -2502,7 +2515,7 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
     else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation)");
 #endif
-    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
+    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse replies");
     if (ptt) {
         muse_voice_call_start_ptt();
         /* These were captured while this waking press was held. Enqueue
@@ -2528,6 +2541,9 @@ static void run_call(bool ptt, size_t waking_chunks)
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
+                /* (A reply turn goes on: in half duplex the mic was shut, so
+                 * this is the caller's earlier speech; talking over a reply
+                 * ends it by the barge-in's flush.) */
                 caption_until = 0;
                 say_again_until = 0;   /* its caption replaces the hint */
                 muse_state_set_caption("\"%s\"", text);
@@ -2537,6 +2553,7 @@ static void run_call(bool ptt, size_t waking_chunks)
                 if (!ptt && c.live && !c.hung_up && !c.server_hold) {
                     /* Text can lead the first audible chunk. Give even a
                      * text-only phrase time to appear, independently of AEC. */
+                    reply_turn = true;
                     caption_until = now + 600000;
                     call_view(MUSE_VOICE_VIEW_SPEAKING);
                 }
@@ -2546,6 +2563,7 @@ static void run_call(bool ptt, size_t waking_chunks)
                 }
                 break;
             case MUSE_VOICE_CALL_EV_HOLD:
+                reply_turn = false;
                 caption_until = 0;
                 say_again_until = 0;   /* its caption replaces the hint */
                 c.server_hold = true;
@@ -2586,6 +2604,11 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
                    !aec &&
 #endif
+                   /* Half duplex: shut through the whole reply, its pauses
+                    * included, not just while Muse is audible (no talk-over
+                    * fragments in a sentence gap). Full duplex keeps its
+                    * echo-cancelled barge-in. */
+                   (c.gate.full_duplex || !reply_turn) &&
                    muse_vc_gate_mic_open(&c.gate, now);
         bool duplex_gate = atomic_load(&s_duplex_gate);
         if (duplex_gate && captured && c.gate.full_duplex && muse_vc_gate_audible(&c.gate, now)) {
@@ -2649,6 +2672,7 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
         if (flushed) {
             caption_until = 0;
+            reply_turn = false;   /* the reply talked over (or tapped away) is over */
             muse_vc_gate_flush(&c.gate, now);
             muse_vc_talk_barge(&c.talk, now);   /* the caller talked over the reply: in full through its tail */
             if (!ptt && c.live && !c.hung_up && !c.server_hold) {
@@ -2659,6 +2683,10 @@ static void run_call(bool ptt, size_t waking_chunks)
          * keeps the mic shut while Muse talks, as it always has). */
         bool echo = !c.gate.full_duplex || (muse_settings_speaker_on() && !muse_motion_quiet());
         if (n) muse_vc_gate_playout(&c.gate, echo ? out : silence, n, now, CALL_SPEAKER_LAG_US);
+        if (!ptt && n && echo && c.live && !c.hung_up && !c.server_hold &&
+            muse_vc_peak(out, n) >= MUSE_VC_AUDIBLE_PEAK) {
+            reply_turn = true;   /* a reply with no words yet, or none at all, is one too */
+        }
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
 #if CONFIG_LV_USE_SNAPSHOT
         int64_t write_at = esp_timer_get_time();
@@ -2693,6 +2721,18 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (c.gate.full_duplex) muse_vc_talk_play(&c.talk, n ? muse_audio_dbfs(out, n) : -100.0f);
         /* Muse audible: SPEAKING (in full duplex the mic is open then too, so not "the mic shut") */
         bool speaking = muse_vc_gate_audible(&c.gate, now) && !(ptt && (c.held || c.release_until));
+        /* A pause between sentences is still the reply: the gate goes
+         * quiet and the view would flip to LISTENING at every gap. The
+         * reply ends when Muse's side says it's over, the speaker is
+         * quiet and the last page has had its time; delegated work after
+         * its last words ends it at its response.done, showing WORKING
+         * with the mic open. A reply whose end never comes (lost, or
+         * never named) ends CALL_REPLY_QUIET_US into that quiet. */
+        bool reply_quiet = !speaking && now >= caption_until;
+        if (!reply_turn || !reply_quiet) reply_heard_at = now;
+        if (reply_turn && reply_quiet &&
+            (muse_voice_call_reply_done() || now - reply_heard_at >= CALL_REPLY_QUIET_US)) reply_turn = false;
+        bool speaking_hold = reply_turn;
         if (ptt && !c.held && !status.sending &&
             ((!status.heard && !status.reply_open) || (status.reply_done && !speaking))) c.awaiting = false;
         if (ptt && (status.heard || status.reply_open) && !status.reply_done) c.awaiting = true;
@@ -2700,7 +2740,7 @@ static void run_call(bool ptt, size_t waking_chunks)
             !c.live ? MUSE_VOICE_VIEW_CONNECTING :
             c.server_hold ? MUSE_VOICE_VIEW_THINKING :
             ptt && c.held ? (mic ? MUSE_VOICE_VIEW_LISTENING : MUSE_VOICE_VIEW_THINKING) :
-            (speaking || now < caption_until) ? MUSE_VOICE_VIEW_SPEAKING :
+            (speaking || speaking_hold || now < caption_until) ? MUSE_VOICE_VIEW_SPEAKING :
             !ptt ? (muse_voice_call_working() ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_LISTENING) :
             c.release_until || c.awaiting || status.sending ? MUSE_VOICE_VIEW_THINKING :
             status.working ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_READY;
@@ -3474,6 +3514,10 @@ static void play_clip(void)
         s_clip = pcm;
         s_clip_at = played;
         pcm = NULL;
+    } else if (stop && !resume) {
+        /* Stopped for good, a failed write included: counted before the slot frees, so the rest of a sound asked
+         * for before (sound.play's next segment) is refused, never played on past the stop. */
+        s_clip_drops++;
     }
     s_clip_playing = false;
     taskEXIT_CRITICAL(&s_clip_mux);

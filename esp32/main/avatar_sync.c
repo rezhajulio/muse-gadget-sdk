@@ -475,10 +475,10 @@ static void motion_yield_end(void) {
 #endif
 }
 /* A due refresh must be able to park a looping clip before checking the full
- * internal RAM reserve. Otherwise the S3-18 worker can hold sync below it
+ * internal RAM reserve. Otherwise a looping worker can hold sync below it
  * indefinitely. On success the caller owns one yield until sync finishes. */
 static bool begin_refresh(int64_t *next) {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+#if CONFIG_MUSE_AVATAR_ANIMATIONS && (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C)
     /* The voice, UI and DMA checks first; then internal RAM, which a playing
      * clip's worker can hold under the reserve (its stack, task and the
      * decoder's small blocks), so park it rather than wait. With no clip

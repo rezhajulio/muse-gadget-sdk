@@ -227,7 +227,9 @@ On the Waveshare S3-175C and S3-18 (upright and upside down only), enable
 without video for **Display → Orientation**. Auto waits for half a second of stable tilt. Hold the screen
 upright and tap **Set upright** to calibrate. A fixed angle stops automatic
 rotation. The button hints follow the physical buttons. Lift to wake and
-face-down quiet remain separate settings.
+face-down quiet remain separate settings. On the 1.75C, **Upright** is the
+board held with both keys on the right, PWR above BOOT, and Auto reads that
+way up before any calibration.
 
 ## Wi-Fi setup from a phone
 
@@ -396,6 +398,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Elecrow CrowPanel Advance 4.3 V1.3 | UI, touch, BOOT push-to-talk, settings, speaker and mic, images | `tools/muse/board.sh build crowpanel-43` |
 | M5Stack Core2 (v1.0) | UI, push-to-talk on the touch strip, touch menu, images | `tools/muse/board.sh build core2` |
+| M5Stack Core2 (v1.1) | UI, push-to-talk on the touch strip, touch menu, images | `tools/muse/board.sh build core2-v11` |
 | Freenove FNK0104B | UI, touch, BOOT push-to-talk, settings, images | `tools/muse/board.sh build fnk0104b` |
 | VN ESP32-S3 1.83-inch NV3023 | UI, BOOT push-to-talk, Vol+/Vol- menu, images | `tools/muse/board.sh build vn183` |
 | FoloToy AI Passport (experimental) | UI, push-to-talk with text replies, three-button menu | `tools/muse/board.sh build ai-passport` |
@@ -518,8 +521,9 @@ keyboard input, and can render scripted screenshots without a display server.
 On full-size LVGL displays at least 400 pixels wide, turning the speaker off
 shows replies in the original pixel caption font at twice its normal size
 (always on such boards without a speaker; not on boards with rim controls,
-such as the StopWatch). The text is centred beneath the smaller avatar;
-turning the speaker back on restores the compact captions. Live-call captions keep the latest whole words
+such as the StopWatch). The text is centred beneath the smaller avatar (a
+call's captions start just under it and fill downward); turning the speaker
+back on restores the compact captions. Live-call captions keep the latest whole words
 visible when the larger text fills the reading area.
 
 On PSRAM boards with the LVGL touchscreen UI, Muse's text-option questions

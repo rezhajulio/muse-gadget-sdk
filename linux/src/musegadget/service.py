@@ -325,6 +325,8 @@ class Service:
     _sdk_token_change_warned: bool = False
     _current: LinkSession | None = None
     _owner: object = None   # config.pairing_owner() of the pairing _current runs with
+    _warned_owner: object = None
+    _chat_reminder_pending: bool = False
     _owner_gone: bool = False   # the last session ended because its pairing was removed or replaced
     _invoke_slots: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_INVOKES), init=False, repr=False,
@@ -358,7 +360,9 @@ class Service:
             try:
                 cleaner = self._cleaner
                 if cleaner is not None and cleaner.is_alive():   # a removal still pending is written first
-                    self._cleanups.put(None)
+                    # One deadline for both: the worker starts no try past it, and this waits at least until it, so
+                    # nothing of this service tries a removal once run() has returned.
+                    self._cleanups.put(time.monotonic() + REMOVAL_WAIT_S)
                     await asyncio.to_thread(cleaner.join, REMOVAL_WAIT_S)
                 elif self._unqueued is not None:   # no worker: here, without waiting on the owner lock
                     await self._remove_before_stopping(*self._unqueued)
@@ -597,10 +601,11 @@ class Service:
         while True:
             removal = self._cleanups.get()
             try:
-                if removal is None:
-                    deadline = time.monotonic() + REMOVAL_WAIT_S
-                    while pending is not None and self._remove(*pending) is None and time.monotonic() < deadline:
-                        time.sleep(0.1)
+                if isinstance(removal, float):   # the stop, with run()'s deadline: no try starts past it
+                    while pending is not None and time.monotonic() < removal:
+                        if self._remove(*pending) is not None:
+                            break
+                        time.sleep(max(0.0, min(0.1, removal - time.monotonic())))
                     return
                 pending = removal if self._remove(*removal) is None else None
             finally:
@@ -665,16 +670,28 @@ class Service:
             self._reject(pairing)   # marked as soon as it is heard, first: nothing after it can skip it
             if generation is not None and callable(release):
                 release(generation)
+
+        device = self.describe()
+
+        def on_registered():
+            if (owner != self._warned_owner and isinstance(self.executor, Executor)
+                    and {"system.run", "file.read", "file.write"}.issubset(device.commands)):
+                self._warned_owner = owner
+                self._chat_reminder_pending = True
+                log.warning("By default, Muse can run commands and read, write or delete files on this computer "
+                            "as %r without asking each time.", self.executor.account.name)
+
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=muse_api.vm_session_id(vm),
             vm_auth_token=vm["vm_auth_token"],
-            device=self.describe(),
+            device=device,
             run_command=self._bound_run_command(generation),
             invoke_slots=self._invoke_slots,
             # Nothing goes on it, and none of its commands starts, once its pairing is removed or replaced.
             owner_guard=lambda: config.pairing_is(owner),
             on_unpaired=on_unpaired,
+            on_registered=on_registered,
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()
@@ -948,7 +965,9 @@ class Service:
         ``{"op": "subscribe_chat", "session_id": "..."}`` instead opens an
         NDJSON stream of ``type: ready``, ``type: chat_event`` (with ``event``)
         and terminal ``type: error`` (with ``error``) records. The session ID
-        is optional. A subscription ends on client or transport disconnect.
+        is optional. Clients that display access reminders can request
+        ``"access_reminder": true`` and receive that flag in the first ready
+        record per pairing. A subscription ends on client or transport disconnect.
 
         ``{"op": "muse_name"}`` gets ``{"ok": true, "muse_name": "..."}``: the
         name the user gave their Muse, read once per connection, or null
@@ -1045,7 +1064,18 @@ class Service:
                      asyncio.create_task(disconnected()), ready]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if ready in done:
-                await write({"type": "ready"})
+                if (request.get("access_reminder") is True and self._chat_reminder_pending
+                        and self._current is session and self._warned_owner == self._owner):
+                    reminder_owner = self._warned_owner
+                    self._chat_reminder_pending = False
+                    try:
+                        await write({"type": "ready", "access_reminder": True})
+                    except BaseException:
+                        if self._warned_owner == reminder_owner:
+                            self._chat_reminder_pending = True
+                        raise
+                else:
+                    await write({"type": "ready"})
                 ready_sent.set()
                 done, _ = await asyncio.wait(tasks[:-1], return_when=asyncio.FIRST_COMPLETED)
             for task in done:

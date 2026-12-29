@@ -309,6 +309,25 @@ static void check_face(unsigned q, const char *how)
            (box[0].x1 + box[0].x2 + 1) / 2 - s_w / 2, (box[0].y1 + box[0].y2 + 1) / 2 - s_h / 2,
            (box[1].x1 + box[1].x2 + 1) / 2 - s_w / 2, (box[1].y1 + box[1].y2 + 1) / 2 - s_h / 2);
 }
+
+/* Unpaired at turn q: the gadget's own name under the state (update_chrome), there to pick this one out in the Muse
+ * app, shows at least its hex tail, and no label's text comes onto a hint (turned along the top of a round face, the
+ * hints come onto the name's rows). */
+static void check_unpaired(unsigned q, const char *tail)
+{
+    assert(s_turn == q && s_mic_icon && s_aux_icon);
+    lv_obj_t *const hints[2] = { s_mic_icon, s_aux_icon };
+    const char *name = lv_label_get_text(s_name_lbl);
+    if (!lv_obj_is_visible(s_name_lbl) || !strstr(name, tail)) {
+        fprintf(stderr, "unpaired, turn %u: the name shows \"%s\", not its tail %s\n", q, name, tail);
+        abort();
+    }
+    if (labels_on_hints(lv_screen_active(), hints, q) + labels_on_hints(lv_layer_top(), hints, q)) {
+        fprintf(stderr, "unpaired, turn %u: text on a hint\n", q);
+        abort();
+    }
+    printf("unpaired, turn %u: the name shows \"%s\"\n", q, name);
+}
 #endif
 
 /* While on() holds, a tilt to the opposite edge turns nothing; once off() lets go, it turns. */
@@ -419,6 +438,19 @@ int main(int argc, char **argv)
     muse_board = &board;
     assert(muse_ui_start() == ESP_OK);
     muse_state_set_mode(MUSE_MODE_IDLE);
+#ifdef TEST_CLASSIC_FACE
+    /* Unpaired, as from the first boot, tilted through every turn and back: the name whole where it fits. */
+    sim_services_set_paired(false);
+    sim_services_set_ble(MUSE_BLE_ADVERTISING, "MuseGadget-43A0E4", 0);
+    for (unsigned q = 0; q < 4; q += muse_board->round ? 1 : 2) {
+        s_edge = (int)q;
+        run_frames(15);
+        check_unpaired(q, "43A0E4");
+    }
+    s_edge = 0;
+    run_frames(15);
+    check_unpaired(0, "MuseGadget-43A0E4");
+#endif
     sim_services_set_paired(true);
     sim_services_set_link_state(MUSE_LINK_ONLINE);
     sim_services_set_ble(MUSE_BLE_CONNECTED, "MuseGadget-W175-43A0E4", 0);

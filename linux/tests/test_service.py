@@ -193,7 +193,7 @@ def paired_device(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", [None, "connection", "hook"])
-def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_device, monkeypatch, failure):
+def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_device, monkeypatch, caplog, failure):
     monkeypatch.setattr("musegadget.service.BACKOFF_BASE_S", 0)
     served = []
     commands = {"lamp.on": {"description": "Turn on the lamp", "required": {}, "optional": {}}}
@@ -280,6 +280,7 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
 
     asyncio.run(bounded_scenario(scenario()))
     assert served == (["vm-1", "vm-1"] if failure else ["vm-1"])
+    assert "without asking each time" not in caplog.text
 
 
 
@@ -578,6 +579,37 @@ def test_output_shows_no_sdk_token_characters(tmp_path, monkeypatch, capsys):
     assert config.sdk_token_fingerprint(None) == "none"
 
 
+def test_computer_access_warning_on_first_successful_registration_per_pairing(paired_device, caplog):
+    class LocalService(Service):
+        async def serve(self, session, vm, stop):
+            return session._handle({"id": session._register_id, "ok": vm["accepted"]}) or Outcome.CLOSED
+
+    async def scenario():
+        service = LocalService(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        vm = {"vm_id": "test", "vm_name": "test", "vm_auth_token": "unused"}
+        first = fresh_pairing()
+        rotated = {**first, "pairing_id": config.pairing_owner(first), "refresh_token": "rotated"}
+        outcome, _ = await service._session(dict(vm, accepted=False), first)
+        assert outcome is Outcome.FORBIDDEN and not service._chat_reminder_pending
+        assert "without asking each time" not in caplog.text
+        vm["accepted"] = True
+        await service._session(vm, first)
+        assert service._chat_reminder_pending
+        service._chat_reminder_pending = False   # the first chat received it
+        for record in (first, rotated):
+            await service._session(vm, record)
+            assert not service._chat_reminder_pending
+            assert caplog.text.count("without asking each time") == 1
+        await service._session(vm, {**rotated, "pairing_id": "replacement"})
+        assert service._chat_reminder_pending
+        assert caplog.text.count("without asking each time") == 2
+
+    asyncio.run(scenario())
+    assert Account.current().name in caplog.text and "run commands" in caplog.text
+    assert "read, write or delete files" in caplog.text
+    assert "rotated" not in caplog.text and "replacement" not in caplog.text
+
+
 def test_reconnected_sessions_share_command_slots(monkeypatch):
     from musegadget.link_client import MAX_CONCURRENT_INVOKES, Outcome
 
@@ -775,9 +807,9 @@ def _never_the_host_s_state(tmp_path_factory, monkeypatch):
 
 
 def _stop_cleaner(service) -> None:
-    """A cleanup worker a test started outside run(): it finishes and stops."""
+    """A cleanup worker a test started outside run(): it finishes and stops, as at run()'s stop."""
     if service._cleaner is not None:
-        service._cleanups.put(None)
+        service._cleanups.put(time.monotonic() + service_module.REMOVAL_WAIT_S)
         service._cleaner.join(10)
         assert not service._cleaner.is_alive()
 
@@ -1945,6 +1977,43 @@ def test_a_removal_pending_at_shutdown_is_written_before_the_service_stops(tmp_p
         holder.join(10)
     assert config.load_json(config.PAIRING_FILE) is None   # written before it stopped
     assert _start_once(monkeypatch) == []   # a fresh service has nothing to connect with
+
+
+def test_a_removal_still_pending_at_the_stop_is_never_tried_once_the_service_has_stopped(tmp_path, monkeypatch):
+    # The state directory refuses the removal (read-only), so it is still pending when the service stops, and the
+    # cleanup's pause between tries lasts past the stop's wait for it. Once run() has returned, nothing of the service
+    # tries it again: a later try would act on whatever the state directory holds by then (the next pairing, or,
+    # with MUSEGADGET_STATE_DIR changed, another one).
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    stopped, tries, before = threading.Event(), [], set(threading.enumerate())
+
+    def read_only(*args, **kwargs):
+        tries.append(stopped.is_set())
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+    monkeypatch.setattr(config, "reject", read_only)
+
+    class Clock:   # service.py's time: the cleanup's pause between tries ends only once run() has returned
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        @staticmethod
+        def sleep(seconds):
+            if threading.current_thread().name == "musegadget-cleanup":
+                stopped.wait(10)
+            else:
+                time.sleep(seconds)
+    monkeypatch.setattr(service_module, "time", Clock())
+    monkeypatch.setattr(service_module, "REMOVAL_WAIT_S", 0.2)
+    try:
+        assert _unpaired_once(monkeypatch) == [True]
+    finally:
+        stopped.set()
+        for thread in set(threading.enumerate()) - before:   # this test's cleanup, to its end
+            if thread.name == "musegadget-cleanup":
+                thread.join(10)
+    assert tries and not any(tries)   # tried while the service ran and while its stop waited, never after
 
 
 def _start_once(monkeypatch):

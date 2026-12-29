@@ -43,7 +43,9 @@ class MotionTests(unittest.TestCase):
     def build(tmp, rotation):
         (tmp / "freertos").mkdir(parents=True)
         (tmp / "sdkconfig.h").write_text(
-            "#define CONFIG_MUSE_MOTION_GESTURES 1\n" + ("#define CONFIG_MUSE_SCREEN_ROTATION 1\n" if rotation else ""))
+            "#define CONFIG_MUSE_MOTION_GESTURES 1\n" + (
+                # Orientation as the 1.75C has it.
+                "#define CONFIG_MUSE_SCREEN_ROTATION 1\n#define CONFIG_MUSE_BOARD_WAVESHARE_S3_175C 1\n" if rotation else ""))
         (tmp / "esp_err.h").write_text(
             '#include "' + str(ROOT / "tests/pmu_fakes/esp_err.h") + '"\n'
             '#define ESP_ERR_NOT_FOUND 0x105\n#define ESP_ERR_NOT_FINISHED 0x10c\n')

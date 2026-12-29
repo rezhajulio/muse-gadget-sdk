@@ -54,7 +54,6 @@ function(mg_opus_fetch)
     FetchContent_Declare(mg_libopus
         URL ${urls}
         URL_HASH "SHA256=${MG_OPUS_SHA256}"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SOURCE_SUBDIR mg-no-subproject)   # never upstream's own build
     FetchContent_MakeAvailable(mg_libopus)
     FetchContent_GetProperties(mg_libopus)

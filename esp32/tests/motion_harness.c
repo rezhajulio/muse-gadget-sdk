@@ -237,6 +237,9 @@ static void runtime_test(void)
  * on does, as without Auto (devices/README.md): both gestures off then one on, or Orientation off Auto and back. */
 static void rotation_test(void)
 {
+    /* Lying flat from boot, before any stable edge, the 1.75C (this build's board) draws as its guide holds it:
+     * upright with both keys on the right, its hints beside them. */
+    assert(muse_display_turn() == 0);
     sample = upright;
     assert(!muse_motion_tick(0));
     assert(enabled && muse_motion_active() && enable_calls == 1);

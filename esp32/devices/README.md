@@ -96,6 +96,7 @@ session to Muse. The rest depends on the hardware.
 | **M5Stack StickC Plus2** | ESP32 | 1.14" 135×240 LCD | 8 MB / 2 MB | [M5Stack docs](https://docs.m5stack.com/en/core/M5StickC%20PLUS2), [M5Unified](https://github.com/m5stack/M5Unified) | [M5Stack](https://shop.m5stack.com/products/m5stickc-plus2-esp32-mini-iot-development-kit) (end of life) |
 | **Elecrow CrowPanel Advance 4.3 V1.3** | ESP32-S3 | 4.3" 800×480 RGB LCD, GT911 touch | 16 MB / 8 MB | [Elecrow wiki](https://www.elecrow.com/wiki/CrowPanel_Advance_4.3-HMI_ESP32_AI_Display.html), [factory source](https://github.com/Elecrow-RD/CrowPanel-Advance-4.3-HMI-ESP32-S3-AI-Powered-IPS-Touch-Screen-800x480) | — |
 | **M5Stack Core2 (v1.0)** | ESP32 | 2.0" 320×240 touch LCD | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/Core2), [M5Unified](https://github.com/m5stack/M5Unified) | — |
+| **M5Stack Core2 (v1.1)** | ESP32 | 2.0" 320×240 touch LCD | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/Core2%20v1.1), [M5Unified](https://github.com/m5stack/M5Unified) | — |
 | **Freenove FNK0104B** | ESP32-S3 | 2.8" 240×320 LCD, touch | 16 MB / 8 MB | [Freenove repo](https://github.com/Freenove/Freenove_ESP32_S3_Display) | — |
 | **VN ESP32-S3 1.83-inch NV3023** | ESP32-S3 | 1.83" 284×240 LCD (NV3023) | 16 MB / 8 MB | [xiaozhi-esp32_vietnam board](https://github.com/TienHuyIoT/xiaozhi-esp32_vietnam) | — |
 | **Deotaland RoRoLee** | ESP32-S3 | 240×120 AMOLED (SH8501) | 16 MB / 8 MB | [rorolee.com](https://rorolee.com/) | [Rorolee](https://rorolee.com/products/rorolee-the-first-pocket-ai-agent) |
@@ -727,32 +728,45 @@ green.
 
 ## M5Stack Core2 port
 
-Core2 v1.0 (AXP192 PMU), using Espressif's `m5stack_core_2` BSP.
+Core2 v1.0 (AXP192 PMU, build `core2`) and Core2 v1.1 (AXP2101 PMU, build
+`core2-v11`), using Espressif's `m5stack_core_2` BSP. The back sticker or the PCB
+identifies the revision, and the two builds are not interchangeable: the v1.1
+build reads the PMU's chip ID at boot and refuses to start on a v1.0, with a
+log line naming the right build, rather than driving the wrong registers. The
+v1.0 build is unchanged and has no such check, so check the revision before
+flashing it.
 The 2.0" touch LCD shows the avatar UI: hold the middle bottom touch zone (M5's BtnB) to talk, navigate
 the rest on screen. Holding PWR would cut the power in hardware past about
 4 s, so the side power button is aux instead: tap to sleep or wake, and
-hold for a clean shutdown on the PMU long-press event. Pairing presses are
+hold for a clean shutdown (the v1.0 at the PMU's long-press event, the v1.1
+after 1.5 s, with a "Hold to power off" warning first). Pairing presses are
 confirmed by tapping the touch zone.
 Settings, battery telemetry, images and the home-network tunnel all work.
 Menu power-off shuts down through the PMU, and PWR turns the board back on.
-Core2 v1.1 uses the AXP2101 PMU and is not supported by this port; the board's
-back sticker or PCB identifies the revision. The IMU, RTC, vibration motor
-and SD slot aren't used yet. [M5Unified](https://github.com/m5stack/M5Unified)
+The v1.1 reads its battery, charger and PWR key through the same AXP2101
+helper as the CoreS3, and the BSP drives its screen and speaker rails. Its
+INA3221 current meter, the IMU, RTC, vibration motor and SD slot (on both
+revisions) aren't used yet. Live voice calls (`MUSE_CALLS=1`) don't work:
+the mic's PDM clock and the speaker amp's word select share GPIO0, so the
+audio port is reconfigured on every change of direction, and in a call, where
+both run together, Muse hears noise instead of the caller. Seen on a v1.1; the
+v1.0 has the same audio wiring but wasn't tried. Voice notes work. [M5Unified](https://github.com/m5stack/M5Unified)
 and [M5GFX](https://github.com/m5stack/M5GFX) are M5Stack's reference drivers
 for the pins and peripherals, and the display, touch and speaker setup follows
 Espressif's [BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_2).
 
-The console is a CP2104 or CH9102F USB-UART bridge (early units the former,
-later ones the latter), so `tools/muse/board.sh flash core2` uses 230400
-baud, which both take. Back up the flash before you flash Muse for the first
+The console is a CP2104 or CH9102F USB-UART bridge on the v1.0 (early units the
+former, later ones the latter) and a CH9102F on the v1.1, so
+`tools/muse/board.sh flash core2` and `flash core2-v11` use 230400 baud, which
+both take. Back up the flash before you flash Muse for the first
 time:
 
 ```sh
 tools/flash_backup.py core2 --chip esp32 -p PORT -b 230400 0 0x1000000
 ```
 
-To go back, write the backup with `write-flash 0 ~/.local/share/muse-gadgets/backups/core2-MAC.bin`, using the same
-chip, port and baud.
+(`core2-v11` for a v1.1.) To go back, write the backup with `write-flash 0 ~/.local/share/muse-gadgets/backups/core2-MAC.bin`
+(`core2-v11-MAC.bin` for a v1.1), using the same chip, port and baud.
 
 ## Guition JC3248W535
 
@@ -1239,7 +1253,8 @@ board's overlays, in order:
 | Waveshare S3 LCD 3.5 status screen | `esp32s3` | [`devices/sdkconfig.waveshare-s3-lcd-35`](sdkconfig.waveshare-s3-lcd-35) | `tools/board.sh waveshare-s3-lcd-35 build` |
 | Waveshare S3 LCD 3.5 (UI) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd-35`](sdkconfig.muse-waveshare-s3-lcd-35) | `tools/muse/board.sh build s3lcd35` |
 | M5Stack StickC Plus2 | `esp32` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-stickc-plus2`](sdkconfig.muse-m5stack-stickc-plus2) | by hand |
-| M5Stack Core2 | `esp32` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-core2`](sdkconfig.muse-m5stack-core2) | `tools/muse/board.sh build core2` |
+| M5Stack Core2 (v1.0) | `esp32` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-core2`](sdkconfig.muse-m5stack-core2) | `tools/muse/board.sh build core2` |
+| M5Stack Core2 (v1.1) | `esp32` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-core2-v11`](sdkconfig.muse-m5stack-core2-v11) | `tools/muse/board.sh build core2-v11` |
 | Freenove FNK0104B | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-fnk0104b`](sdkconfig.muse-fnk0104b) | `tools/muse/board.sh build fnk0104b` |
 | VN ESP32-S3 1.83-inch NV3023 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-vn-s3-183`](sdkconfig.muse-vn-s3-183) | `tools/muse/board.sh build vn183` |
 | FoloToy AI Passport | `esp32c3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-ai-passport`](sdkconfig.muse-ai-passport) | `tools/muse/board.sh build ai-passport` |

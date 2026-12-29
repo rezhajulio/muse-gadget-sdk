@@ -394,21 +394,27 @@ int main(int argc,char **argv) {
         assert(s_frame && decoded==3 && opens==1);
         muse_pose_t pose={.mode=MUSE_MODE_IDLE};
         phase=3;
-        free_sram=48*1024-1;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+        const size_t floor_bytes = 40*1024;
+#else
+        const size_t floor_bytes = 48*1024;
+#endif
+        assert(MOTION_SRAM_MIN == floor_bytes);
+        free_sram=floor_bytes+8*1024-1;
         muse_avatar_motion_tick(&pose);
         assert(!queued && !atomic_load(&s_failed));
-        free_sram=54*1024;
+        free_sram=floor_bytes+14*1024;
         muse_avatar_motion_tick(&pose);
         assert(!queued);
         clock_us+=1000001;
         muse_avatar_motion_tick(&pose);
-        assert(queued && free_sram<48*1024);
+        assert(queued && free_sram<floor_bytes+8*1024);
 
         /* Another task can consume SRAM between admission and decode. */
-        free_sram=40*1024-1;
+        free_sram=floor_bytes-1;
         void (*fn)(void *)=queued;queued=NULL;fn(NULL);
         assert(opens==1 && s_frame && !atomic_load(&s_failed));
-        free_sram=54*1024;
+        free_sram=floor_bytes+14*1024;
         assert(atomic_load(&s_retry_after)>clock_us);
         clock_us=atomic_load(&s_retry_after);
         start_worker();
@@ -507,18 +513,23 @@ def stage_motion(stage):
 
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
-        self.run_worker(False, range(22))
+        self.run_worker(None, range(22))
 
     def test_s3_18_resume_with_limited_internal_ram(self):
-        self.run_worker(True, [22])
+        self.run_worker("18", [22])
 
-    def run_worker(self, s3_18, scenarios):
+    def test_round_resume_keeps_the_full_decoder_floor(self):
+        for board in ("175", "175C"):
+            with self.subTest(board=board):
+                self.run_worker(board, [22])
+
+    def run_worker(self, board, scenarios):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             stage_motion(stage)
-            if s3_18:
+            if board:
                 with (stage / 'sdkconfig.h').open('a') as f:
-                    f.write('#define CONFIG_MUSE_BOARD_WAVESHARE_S3_18 1\n')
+                    f.write(f'#define CONFIG_MUSE_BOARD_WAVESHARE_S3_{board} 1\n')
             (stage / 'test.c').write_text(HARNESS)
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             pack = bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})

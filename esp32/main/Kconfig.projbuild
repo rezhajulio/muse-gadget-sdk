@@ -1173,14 +1173,17 @@ menu "ESP32 Device SDK"
             its VM and passes its path; the gadget reads it over its own
             session, decodes it to 16 kHz mono and plays it at the user's
             volume once it isn't talking, listening or playing a phone's
-            reply. Up to 512 KB, cut at 30 s, 8 kHz frames skipped; refused
-            while the speaker is muted or quiet face down, and while another
-            sound waits or plays. A talk press, a phone's or Muse's reply, a
-            mute, an owner change or the end of the session it came on stops
-            it. Its PSRAM: the file (as long as it is, 512 KB at most) until
-            it's decoded, and the sound (960 KB at most) until it has
-            played; about 1.5 MB at once while it decodes, one sound at a
-            time.
+            reply. Streamed a segment at a time (Range fetch, decode,
+            play), so neither the whole MP3 nor whole PCM is resident;
+            16 MB / 600 s are guards, not memory limits. 8 kHz frames
+            skipped; refused while the speaker is muted or quiet face
+            down, and while another sound waits or plays. A talk press,
+            a phone's or Muse's reply, a mute, an owner change or the
+            end of the session it came on stops it. Its PSRAM: one MP3
+            segment (192 KB at most), two segment PCMs (about 128 KB
+            each, 192 KB at most) and the decoder (about 16 KB, and
+            its task's 32 KB stack while it decodes); about 384 KB
+            typical, one sound at a time.
 
     config HOMEHUB_PRE_DVT_GPIO
         bool "Use pre-DVT GPIO assignments"

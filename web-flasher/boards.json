@@ -141,6 +141,13 @@
     ]
   },
   {
+    "board": "muse-m5stack-core2-v11",
+    "name": "M5Stack Core2 (v1.1)",
+    "usb": [
+      "1a86:55d4"
+    ]
+  },
+  {
     "board": "muse-waveshare-s3-175",
     "name": "Waveshare ESP32-S3-Touch-AMOLED-1.75",
     "usb": [

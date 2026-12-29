@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-import queue
 import struct
 import sys
 import threading
@@ -293,7 +292,7 @@ class LiveAudio:
             raise RuntimeError("live audio requires musegadget[voice] and PortAudio") from exc
         if sys.byteorder != "little":
             raise RuntimeError("live audio requires a little-endian host")
-        self._capture = queue.Queue(maxsize=8)
+        self._capture = deque(maxlen=8)
         self._playback = deque()
         self._playback_bytes = 0
         self.queue_bytes = _playback_queue_bytes()
@@ -355,17 +354,10 @@ class LiveAudio:
         data = bytes(indata)
         if self._decimator is not None:
             data = self._decimator.feed(data)
-        try:
-            self._capture.put_nowait(data)
-        except queue.Full:
-            try:
-                self._capture.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._capture.put_nowait(data)
-            except queue.Full:
-                pass
+        # A bounded deque evicts the oldest frame in the same operation.
+        # A separate full check and eviction can drop a second frame if
+        # frames() has already made room in between.
+        self._capture.append(data)
 
     def _playback_callback(self, outdata, frames, timing, status) -> None:
         if self._interpolate:
@@ -411,14 +403,16 @@ class LiveAudio:
 
     async def frames(self):
         # Admission can take seconds: do not replay pre-call capture.
-        self._clear(self._capture)
+        self._capture.clear()
         while True:
             if not self._input_stream.active or not self._output_stream.active:
                 raise OSError("audio device stopped")
             try:
-                yield self._capture.get_nowait()
-            except queue.Empty:
+                frame = self._capture.popleft()
+            except IndexError:
                 await asyncio.sleep(0.01)
+            else:
+                yield frame
 
     @property
     def queued_bytes(self) -> int:
@@ -440,14 +434,6 @@ class LiveAudio:
             self._playback.append(pcm)
             self._playback_bytes += len(pcm)
             return self._playback_bytes
-
-    @staticmethod
-    def _clear(q) -> None:
-        while True:
-            try:
-                q.get_nowait()
-            except queue.Empty:
-                return
 
     def flush(self) -> int:
         """Discard queued PCM and return the number of bytes removed."""

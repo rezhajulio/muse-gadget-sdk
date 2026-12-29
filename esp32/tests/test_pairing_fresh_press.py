@@ -2820,6 +2820,59 @@ static void s216_pwr_release_press_release(void) {
     per_pin = false;
 }
 
+/* The Core2 v1.1's PWR (its aux key, seen only by the AXP2101's latch; it confirms a setup): its press edge is the aux
+ * press, counted from the PMU read before it, and its release edge the release. A press held from before the prompt
+ * and let go after it confirms nothing, though the latch adds a short press at the release; the next press does. A
+ * click between two PMU reads after the prompt confirms. A hold from before muse_pmu_init() cleared the latch, let go
+ * after it, is no press at all, its short or long press with it (gestures latched at the release or partway through
+ * a hold that began before boot): no aux press, and no power-off. */
+static void c2v11_reset(void) {
+    reset();
+    board.poll_buttons = c2v11_poll;
+    c2v11_btnb = 0; c2v11_talk_pressed = false;
+    pmu_sts = 0; pmu_fail = false; power_offs = 0;
+    aux_run(0, 100);
+}
+static unsigned c2v11_events(int polls) {
+    unsigned ev = 0;
+    uint32_t up[PRESS_KEYS];
+    for (int i = 0; i < polls; i++) ev |= poll_keys(up);
+    return ev;
+}
+static void core2_v11_pwr(void) {
+    c2v11_reset();
+    pmu_sts = PKEY_NEG_EDGE;                      /* PWR pressed before the prompt, and held */
+    aux_run(100, 200);
+    assert(!pmu_sts);
+    prompt(200);                                  /* the prompt arms with PWR down */
+    aux_run(200, 400);
+    pmu_sts = PKEY_POS_EDGE | PKEY_SHORT;         /* let go after it: a short press latched with the release */
+    aux_run(400, 500);
+    assert(!confirms && pending);
+    pmu_sts = PKEY_NEG_EDGE;                      /* pressed again, after the prompt */
+    aux_run(500, 600);
+    assert(confirms == 1 && !pending);
+    pmu_sts = PKEY_POS_EDGE | PKEY_SHORT;
+    aux_run(600, 700);
+
+    c2v11_reset();
+    prompt(100);
+    aux_run(100, 200);
+    pmu_sts = PKEY_NEG_EDGE | PKEY_POS_EDGE | PKEY_SHORT;   /* a click between two PMU reads, after the prompt */
+    aux_run(200, 300);
+    assert(confirms == 1 && !pending);
+}
+static void core2_v11_boot_hold(void) {
+    c2v11_reset();                                /* PWR held through boot: muse_pmu_init() cleared its press edge */
+    pmu_sts = PKEY_POS_EDGE | PKEY_SHORT;         /* let go after it */
+    assert(!(c2v11_events(4) & MUSE_BTN_AUX_PRESS) && !pmu_sts);
+    pmu_sts = PKEY_LONG;                          /* held past the long press, then let go */
+    unsigned ev = c2v11_events(4);
+    pmu_sts = PKEY_POS_EDGE;
+    ev |= c2v11_events(4);
+    assert(!(ev & MUSE_BTN_AUX_PRESS) && !pmu_sts && !power_offs);
+}
+
 /* The S3 1.75 (BOOT talks, PWR is aux, seen only by the AXP2101's latch): a PWR press latched before the prompt, its
  * read failing as the prompt arms, is read in the same poll as a fresh BOOT press after the prompt. Each counts from
  * its own key's evidence: BOOT's press confirms; PWR's, from before, confirms nothing. */
@@ -3512,6 +3565,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "s216_click")) s216_click();
     else if (!strcmp(argv[1], "s216_one_poll")) s216_one_poll();
     else if (!strcmp(argv[1], "s216_pwr_rpr")) s216_pwr_release_press_release();
+    else if (!strcmp(argv[1], "core2_v11_pwr")) core2_v11_pwr();
+    else if (!strcmp(argv[1], "core2_v11_boot_hold")) core2_v11_boot_hold();
     else if (!strcmp(argv[1], "second_key_release")) second_key_release();
     else if (!strcmp(argv[1], "sticky_unsure")) sticky_unsure();
     else if (!strcmp(argv[1], "sticky_same_after_failure")) sticky_same_after_failure();
@@ -3950,6 +4005,14 @@ S216_FAKES = r'''
 /* The S3 2.16: KEY3 and BOOT on GPIO, PWR on the AXP2101's latch (muse_pmu.c's read above); both KEY3 and PWR talk. */
 static muse_gpio_button_t s216_key, s216_boot;
 static int muse_pmu_set_key_shutdown(bool on) { (void)on; return ESP_OK; }
+'''
+
+C2V11_FAKES = r'''
+/* The M5Stack Core2 v1.1: BtnB on its touch strip (talk; its zone read faked: 1 held, 0 not, -1 a failed read), PWR
+ * (aux) on the AXP2101's latch (muse_pmu.c's read above). */
+static bool c2v11_talk_pressed;
+static int c2v11_btnb;
+static int c2v11_zone(void) { return c2v11_btnb; }
 '''
 
 XIAO_KEY_FAKES = r'''
@@ -4991,6 +5054,12 @@ class PairingFreshPress(unittest.TestCase):
         s216_names = {"s_key": "s216_key", "s_boot": "s216_boot", "poll_buttons": "s216_poll"}
         code += S216_FAKES + re.sub(r"\b(s_key|s_boot|poll_buttons)\b", lambda m: s216_names[m[1]],
                                     block(s216, "static unsigned poll_buttons(void)", "\nstatic void wait_buttons("))
+        # The Core2 v1.1: the AXP2101 branch of the Core2's poll_buttons, with BtnB's strip faked and PWR read through
+        # muse_pmu.c's key latch above.
+        c2_names = {"s_talk_pressed": "c2v11_talk_pressed", "tp_zone": "c2v11_zone", "poll_buttons": "c2v11_poll"}
+        code += C2V11_FAKES + "#define CONFIG_BSP_PMU_AXP2101 1\n" + re.sub(
+            r"\b(s_talk_pressed|tp_zone|poll_buttons)\b", lambda m: c2_names[m[1]],
+            block(c2, "static unsigned poll_buttons(void)", "\n}\n") + "\n}\n") + "#undef CONFIG_BSP_PMU_AXP2101\n"
         xiao = (MUSE / "boards/board_seeed_xiao_amoled.c").read_text()
         xiao_names = {"s_keys": "xa_keys", "s_key_stable": "xa_key_stable", "s_enter_up_seq": "xa_enter_up_seq",
                       "s_back_up_seq": "xa_back_up_seq", "exp_read": "xa_exp_read", "poll_buttons": "xa_poll",
@@ -5409,6 +5478,12 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_s3_216_pwr_release_press_release_between_reads_leaves_no_turn_open(self):
         self.run_case("s216_pwr_rpr")
+
+    def test_core2_v11_pwr_held_from_before_the_prompt_confirms_nothing_and_a_fresh_press_does(self):
+        self.run_case("core2_v11_pwr")
+
+    def test_core2_v11_pwr_held_through_boot_and_let_go_is_no_press_and_no_power_off(self):
+        self.run_case("core2_v11_boot_hold")
 
     def test_cardputer_and_s3_216_the_second_keys_release_ends_the_turn_it_took(self):
         self.run_case("second_key_release")

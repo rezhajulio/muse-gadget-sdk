@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import math
+import queue
 import struct
 import sys
 from types import SimpleNamespace
@@ -118,11 +120,92 @@ def test_capture_prefers_native_24k(monkeypatch):
         pcm = struct.pack("<hhhh", 32767, -32768, 1000, -1000) * 240
         output = bytearray(FRAME_BYTES)
         audio._input_stream.options["callback"](pcm, output, 960, None, None)
-        assert audio._capture.get_nowait() == pcm
+        assert audio._capture.popleft() == pcm
         assert output == b"\0" * FRAME_BYTES
     finally:
         audio.close()
     assert audio._input_stream.calls == ["start", "abort", "close"]
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_live_capture_retains_the_newest_eight_frames(monkeypatch, read_first):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+
+    def capture(index):
+        audio._capture_callback(struct.pack("<h", index) * 960, 960, None, None)
+
+    async def scenario():
+        frames = audio.frames()
+        capture(-1)  # Pre-call capture must be cleared on admission.
+        asyncio.get_running_loop().call_soon(capture, 0)
+        assert await frames.__anext__() == bytes(FRAME_BYTES)
+        for index in range(1, 9):
+            capture(index)
+        if read_first:
+            assert await frames.__anext__() == struct.pack("<h", 1) * 960
+        capture(9)
+        for index in range(2, 10):
+            assert await frames.__anext__() == struct.pack("<h", index) * 960
+        await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
+
+
+def test_live_capture_does_not_evict_twice_when_reader_makes_room(monkeypatch):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    original_put = queue.Queue.put_nowait
+    read_during_write = []
+
+    def pcm(index):
+        return struct.pack("<h", index) * 960
+
+    def capture(index):
+        audio._capture_callback(pcm(index), 960, None, None)
+
+    async def scenario():
+        frames = audio.frames()
+
+        async def read():
+            return await frames.__anext__()
+
+        loop = asyncio.get_running_loop()
+
+        def put_with_reader(q, data):
+            try:
+                return original_put(q, data)
+            except queue.Full:
+                if q is audio._capture:
+                    # Force the consumer to make room after a non-atomic
+                    # full check, before the capture callback can recover.
+                    read_during_write.append(
+                        asyncio.run_coroutine_threadsafe(read(), loop).result(timeout=2)
+                    )
+                raise
+
+        monkeypatch.setattr(queue.Queue, "put_nowait", put_with_reader)
+        try:
+            loop.call_soon(capture, 0)
+            assert await read() == pcm(0)
+            for index in range(1, 9):
+                capture(index)
+            await asyncio.to_thread(capture, 9)
+            first = read_during_write[0] if read_during_write else await read()
+            # Either the read happens first (no eviction needed), or the
+            # write happens first (only frame 1 may be evicted).
+            assert first in (pcm(1), pcm(2))
+            start = 2 if first == pcm(1) else 3
+            for index in range(start, 10):
+                assert await read() == pcm(index)
+        finally:
+            await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
 
 
 def test_capture_falls_back_to_48k_independently_of_playback(resampled_audio):
@@ -141,8 +224,8 @@ def test_resampled_capture_yields_24k_frames(resampled_audio):
     tone = struct.pack("<h", 1000) * 1920
     for _ in range(2):
         resampled_audio._input_stream.options["callback"](tone, 1920, None, None)
-    resampled_audio._capture.get_nowait()
-    frame = resampled_audio._capture.get_nowait()
+    resampled_audio._capture.popleft()
+    frame = resampled_audio._capture.popleft()
     assert frame == struct.pack("<h", 1000) * 960  # unity DC gain once settled
 
 

@@ -445,7 +445,7 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
     if(bound && !atomic_load(&s_failed) && !atomic_load(&s_yields) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         if(atomic_load(&s_running))return;
         /* Avoid creating the task and loading the pack when memory is tight. */
         if(heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN+MOTION_STACK_BYTES+2048) {

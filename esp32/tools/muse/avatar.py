@@ -132,6 +132,7 @@ BOARDS = {
     "M5Stack CoreS3 Lite": "cores3lite",
     "M5Stack Stack-Chan": "stackchan",
     "M5Stack Core2": "core2",
+    "M5Stack Core2 v1.1": "core2-v11",
     "Freenove FNK0104B": "fnk0104b",
     "Guition JC3248W535": "jc3248w535",
     "Waveshare ESP32-S3-Touch-LCD-7": "lcd7",
@@ -152,7 +153,7 @@ BOARDS = {
 }
 # Keep the existing keys for saved avatar builds and flash history.
 BOARD_ALIASES = {"ostb-echoear-2st": "echoear"}
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "xiao-amoled-205", "xiao-amoled-175", "xiao-amoled-216", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "p4lcd43", "tab5", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "xiao-amoled-205", "xiao-amoled-175", "xiao-amoled-216", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "core2-v11", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "p4lcd43", "tab5", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
 # A board.sh case line: alias) profile=...; ...;;
 BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M)
 
@@ -280,7 +281,7 @@ def open_board(port):
     if st is None:
         board.close()
         raise Stop(f"The board on {port} doesn't answer. Its firmware is probably older than serial chat: "
-                   "run this again with --board s3, s3-18, aipi, sticks3, stopwatch, cores3, core2, rorolee or watcher to flash it first.", 2)
+                   "run this again with --board s3, s3-18, aipi, sticks3, stopwatch, cores3, core2, core2-v11, rorolee or watcher to flash it first.", 2)
     return board, st
 
 
@@ -1040,7 +1041,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", help="the board's serial port (found by itself when there's one board)")
     ap.add_argument("--board", choices=sorted({a for b in BOARDS.values() for a in family(b)} | BOARD_ALIASES.keys()),
-                    help="the board, if it doesn't answer yet: flashes s3, s3-18, aipi, box3, sticks3, stopwatch, cores3, core2, rorolee or watcher firmware with serial "
+                    help="the board, if it doesn't answer yet: flashes s3, s3-18, aipi, box3, sticks3, stopwatch, cores3, core2, core2-v11, rorolee or watcher firmware with serial "
                          "chat first, or with --reply or --restore, the firmware to build; for a board that "
                          "answers, which of its firmware profiles it runs (s3-gadget or s3-video), when that "
                          "can't be told")

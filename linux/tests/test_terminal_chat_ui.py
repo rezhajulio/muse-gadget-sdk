@@ -535,3 +535,9 @@ def test_variation_selectors_stay_with_their_base_at_a_wrap_boundary(selector):
     assert list(_wrap(glyph, 2)) == [glyph]
     assert list(_wrap(glyph + "字", 2)) == [glyph, "字"]
     assert list(_wrap("a" + glyph, 2)) == ["a", glyph]
+
+
+@pytest.mark.parametrize("glyph", ["\u0995\u09c1", "a\u20dd", "a\u034f"])
+def test_zero_combining_class_marks_stay_with_base(glyph):
+    assert list(_wrap(glyph + "X", 1)) == [glyph, "X"]
+    assert list(_wrap(glyph + "\tX", 5)) == [glyph + "   X"]

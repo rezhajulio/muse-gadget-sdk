@@ -16,7 +16,6 @@ function(muse_avatar_add_webp target)
     FetchContent_Declare(muse_avatar_webp
         URL "https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz"
         URL_HASH "SHA256=93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SOURCE_SUBDIR muse-no-subproject)
     FetchContent_MakeAvailable(muse_avatar_webp)
     set(root "${muse_avatar_webp_SOURCE_DIR}")

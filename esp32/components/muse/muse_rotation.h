@@ -6,6 +6,16 @@
 /* Clockwise quarter turns from logical UI to glass. Quarter turns are
  * allowed only on a square. Pixel rectangles have exclusive right/bottom. */
 enum { MUSE_ROTATE_AUTO = 4 };
+
+/* The edge muse_up_edge() reads with the board upright until Set upright
+ * saves one. The 1.75C's QMI8658 points +X at the panel's top: upright as
+ * its guide holds it, both keys on the right, it reads edge 1. */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+enum { MUSE_DEFAULT_UPRIGHT = 1 };
+#else
+enum { MUSE_DEFAULT_UPRIGHT = 0 };
+#endif
+
 typedef struct { int x, y; } muse_xy_t;
 typedef struct { int x1, y1, x2, y2; } muse_rect_t;
 

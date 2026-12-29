@@ -3487,8 +3487,8 @@ int main(int argc, char **argv) {
 
 
 class Mp3Decode(unittest.TestCase):
-    """The production mp3_decode_buf() (sound.play and the bench MP3 test) on the real minimp3: test_reply.mp3, an
-    8 kHz mixed-block frame it skips, and a file that's all near-headers."""
+    """The production mp3_decode_buf() (the bench MP3 test) and mp3_stream_run() (sound.play, a piece at a time) on
+    the real minimp3: test_reply.mp3, an 8 kHz mixed-block frame it skips, and a file that's all near-headers."""
 
     @staticmethod
     def frame_8khz_mixed() -> bytes:
@@ -3573,6 +3573,7 @@ int real_mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, m
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
 ''' + defines + r'''
 static int64_t clock_us;
 static int yields, allocs, fail_alloc;
@@ -3633,6 +3634,60 @@ static size_t join(uint8_t *out, const uint8_t *mp3, size_t len, int n, size_t t
         at += len - 45;
     }
     return at;
+}
+
+/* Streams mp3[0, len) through mp3_stream_run() as sound.play does, the bytes a call didn't use going first in the
+ * next: topup, each piece fills what's held up to `piece` bytes (a segment); else `piece` more bytes come every call.
+ * At most cap samples a call. skip: a tag's rest is skipped by the caller, never given. Returns every sample, at
+ * *out; *given: the bytes given to it; *junk: it stopped as not MP3. */
+static size_t stream(const uint8_t *mp3, size_t len, size_t piece, bool topup, size_t cap, bool skip, int16_t **out,
+                     size_t *given, bool *junk) {
+    static uint8_t buf[512 * 1024];
+    mp3_stream_t *st = (mp3_stream_t *)malloc(sizeof(mp3_stream_t));
+    mp3_stream_init(st);
+    int16_t *all = (int16_t *)malloc(sizeof(int16_t));
+    size_t at = 0, have = 0, n = 0;
+    *given = 0;
+    *junk = false;
+    for (int calls = 0;; calls++) {
+        assert(calls < 1000000);
+        size_t more = topup ? (have < piece ? piece - have : 0) : piece;
+        if (more > len - at) more = len - at;
+        assert(have + more <= sizeof(buf));
+        memcpy(buf + have, mp3 + at, more);
+        have += more;
+        at += more;
+        *given += more;
+        bool end = at == len;
+        int16_t *pcm;
+        size_t used, audio;
+        bool cut;
+        size_t got = mp3_stream_run(st, buf, have, end, false, cap, &pcm, &used, &audio, &cut, 0);
+        assert(pcm && used <= have && got <= cap && audio <= used);
+        /* All but its hold is used, unless cap stopped it; in pieces, never a sample cut. */
+        assert(end || have - used <= MP3_DECODE_BACKUP || got + 1200 > cap);
+        assert(!cut || st->junked);
+        all = (int16_t *)realloc(all, (n + got + 1) * sizeof(int16_t));
+        memcpy(all + n, pcm, got * sizeof(int16_t));
+        n += got;
+        free(pcm);
+        memmove(buf, buf + used, have - used);
+        have -= used;
+        if (skip && st->skip && !have) {
+            size_t k = st->skip < len - at ? st->skip : len - at;
+            at += k;
+            st->skip -= k;
+        }
+        if (st->junked) {
+            *junk = true;
+            break;
+        }
+        if (at == len && !have) break;
+        assert(!(at == len && !used && !got));   /* the end always makes progress */
+    }
+    free(st);
+    *out = all;
+    return n;
 }
 
 int main(int argc, char **argv) {
@@ -3815,8 +3870,68 @@ int main(int argc, char **argv) {
     got = mp3_decode_buf(mp3, len, big, &pcm, &cut, clock_us + 3000);
     assert(pcm && got < n && cut);
     free(pcm);
-    /* Out of memory, any of its four allocations: no buffer at all. */
-    for (fail_alloc = 1; fail_alloc <= 4; fail_alloc++) {
+    /* In pieces: the same samples as whole, wherever the cuts fall, the decoder's bit reservoir and the resampler
+     * carried across them: pieces of a byte to a segment, and segments topped up behind what a call held back. */
+    {
+        int16_t *got_pcm;
+        size_t given;
+        bool junk;
+        static const size_t pieces[] = {1, 2, 7, 100, 417, 1000, 4616, 4617, 5000, 8192, 16384, 65536};
+        for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); i++) {
+            got = stream(mp3, len, pieces[i], false, big, false, &got_pcm, &given, &junk);
+            assert(got == n && !junk && !memcmp(got_pcm, all, n * sizeof(int16_t)));
+            free(got_pcm);
+        }
+        /* Segments, each decode stopping before a frame past its cap (6 s, or much less): the rest goes first in
+         * the next, nothing lost or cut. */
+        static const size_t caps_each[] = {MIC_RATE * 6, 2000, 1200};
+        static const size_t segments[] = {8192, 16384, 65536};
+        for (size_t c = 0; c < sizeof(caps_each) / sizeof(caps_each[0]); c++) {
+            for (size_t i = 0; i < sizeof(segments) / sizeof(segments[0]); i++) {
+                got = stream(mp3, len, segments[i], true, caps_each[c], false, &got_pcm, &given, &junk);
+                assert(got == n && !junk && !memcmp(got_pcm, all, n * sizeof(int16_t)));
+                free(got_pcm);
+            }
+        }
+        /* Twelve files joined, each behind a 6 KB tag, in 4 KB pieces: every tag spans pieces and is skipped by its
+         * size, fed or skipped by the caller (who then never gives the decoder most of it). */
+        size_t plain = join(joined, mp3, len, 12, 0, 0);
+        int16_t *ref;
+        bool ref_cut;
+        size_t want = mp3_decode_buf(joined, plain, room, &ref, &ref_cut);
+        size_t tagged = join(joined, mp3, len, 12, 6 * 1024, 0);
+        for (int skip = 0; skip <= 1; skip++) {
+            got = stream(joined, tagged, 4096, false, room, skip, &got_pcm, &given, &junk);
+            assert(got == want && !junk && !memcmp(got_pcm, ref, want * sizeof(int16_t)));
+            assert(skip ? given < tagged : given == tagged);
+            free(got_pcm);
+        }
+        free(ref);
+        /* A 40 KB cover-art tag in 16 KB segments: past the first, the caller skips it, and every sample comes. */
+        const size_t art = 40 * 1024;
+        memcpy(padded, mp3, 10);
+        padded[6] = (uint8_t)(((art - 10) >> 21) & 0x7f);
+        padded[7] = (uint8_t)(((art - 10) >> 14) & 0x7f);
+        padded[8] = (uint8_t)(((art - 10) >> 7) & 0x7f);
+        padded[9] = (uint8_t)((art - 10) & 0x7f);
+        memcpy(padded + 10, mp3 + 10, 35);
+        memset(padded + 45, 0, art - 45);
+        memcpy(padded + art, mp3 + 45, len - 45);
+        for (int skip = 0; skip <= 1; skip++) {
+            got = stream(padded, art + len - 45, 16384, true, MIC_RATE * 6, skip, &got_pcm, &given, &junk);
+            assert(got == n && !junk && !memcmp(got_pcm, all, n * sizeof(int16_t)));
+            assert(skip ? given <= len - 45 + 2 * 16384 : given == art + len - 45);
+            free(got_pcm);
+        }
+        /* 512 KB of near-headers in 16 KB segments: what's searched without a frame counts across them, so it
+         * stops as not MP3 after MP3_DECODE_JUNK_MAX, not at the end. */
+        assert(read_file(argv[3], near, sizeof(near)) == sizeof(near));
+        got = stream(near, sizeof(near), 16384, true, MIC_RATE * 6, false, &got_pcm, &given, &junk);
+        assert(!got && junk && given <= MP3_DECODE_JUNK_MAX + 2 * 16384);
+        free(got_pcm);
+    }
+    /* Out of memory, either of its two allocations (its state, its output): no buffer at all. */
+    for (fail_alloc = 1; fail_alloc <= 2; fail_alloc++) {
         allocs = 0;
         got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
         assert(!pcm && !got);

@@ -205,6 +205,14 @@ class StopWatchPTT(unittest.TestCase):
                     if result.returncode:
                         raise AssertionError(result.stdout + result.stderr)
                     cls.binaries[('voice_headless', board, realtime)] = headless
+                    # The same board with software echo cancellation (CONFIG_MUSE_VOICE_SOFTWARE_AEC: the Watcher's
+                    # AEC build), its canceller faked.
+                    aec = stage / 'voice_aec'
+                    result = subprocess.run([*command, '-DCONFIG_MUSE_VOICE_SOFTWARE_AEC=1', '-lm', '-o', str(aec)],
+                                            capture_output=True, text=True)
+                    if result.returncode:
+                        raise AssertionError(result.stdout + result.stderr)
+                    cls.binaries[('voice_aec', board, realtime)] = aec
                 if kind == 'voice' and board == 6:
                     # With the camera (CONFIG_MUSE_WATCHER_CAMERA): a wheel click sleeps a moment later, a second
                     # click opening the camera instead.
@@ -631,7 +639,9 @@ int main(void)
     def test_a_sound_play_clip_stops_between_chunks(self):
         # A talk press (left queued for the loop), a mute, an owner change, a shutdown, a failed write, a
         # switch to another VM or a face-down quiet (290-294, 297, 240); on a musegadgets BLE build a client's
-        # capture (295). Cut off for good, not queued again, and the speech chain's tail is dropped, not played.
+        # capture (295). Cut off for good, not queued again, and the speech chain's tail is dropped, not played;
+        # the rest of the sound, asked for before the stop (sound.play's next segment), is refused: a failed write
+        # (294) and a press still queued for the loop (290) count as drops at the stop.
         for scenario in (290, 291, 292, 293, 294, 297, 240):
             for realtime in (0, 1):
                 with self.subTest(scenario=scenario, realtime=realtime):
@@ -715,6 +725,12 @@ int main(void)
         for board, realtime in ((1, 1), (1, 0), (3, 0)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 196, board=board, realtime=realtime)
+
+    def test_a_note_too_short_to_send_is_dropped_not_saved(self):
+        # Saved, it would fail every try and hold up the notes behind it.
+        for board, realtime in ((1, 1), (1, 0), (3, 0), (4, 0)):
+            with self.subTest(board=board, realtime=realtime):
+                self.run_case('voice', 380, board=board, realtime=realtime)
 
     def test_turning_listening_off_sends_nothing_more(self):
         # Off after admission: no turn opens. Off while recording: the note
@@ -961,6 +977,24 @@ int main(void)
 
     def test_hands_free_transcript_starts_speaking_before_audio(self):
         self.run_case('voice', 49)
+
+    def test_a_reply_holds_speaking_and_the_half_duplex_mic_through_its_pauses(self):
+        for board in (1, 0):
+            with self.subTest(board=board):
+                self.run_case('voice', 390, board=board)
+
+    def test_a_reply_whose_end_never_comes_lets_the_mic_open_after_its_quiet(self):
+        self.run_case('voice', 391)
+
+    def test_a_reply_tapped_away_is_over_at_its_flush(self):
+        self.run_case('voice', 392)
+
+    def test_the_capture_ring_is_the_mics_through_a_reply(self):
+        # Push-to-talk (a hold after the reply's words), full duplex on an echo-cancelled board, and software echo
+        # cancellation: the ring lit exactly on the passes whose audio went to Muse.
+        for kind, scenario, board in (('voice', 393, 1), ('voice', 394, 1), ('voice', 394, 0), ('voice_aec', 395, 0)):
+            with self.subTest(kind=kind, scenario=scenario, board=board):
+                self.run_case(kind, scenario, board=board)
 
     def test_hands_free_working_keeps_the_mic_open(self):
         self.run_case('voice', 149)
