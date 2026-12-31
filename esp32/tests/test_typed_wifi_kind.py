@@ -100,6 +100,7 @@ typedef struct { char ssid[33]; char password[WIFI_KNOWN_PASS_MAX + 1]; wifi_kno
 typedef struct { int count; wifi_known_net_t nets[8]; } wifi_known_list_t;
 static const char *g_was_pass = "saved-secret";
 static bool g_partial;   /* its password's read fails: wifi_known_load() keeps the entry, password empty */
+static bool g_another_first;   /* another network is the first saved one */
 static __attribute__((unused)) int wifi_known_load(wifi_known_list_t *list) {
     memset(list, 0, sizeof(*list));
     if ((g_was == WIFI_KNOWN_AUTH_UNKNOWN && !g_unknown_saved) || g_lookup_fails || g_load_fails) return 0;
@@ -107,7 +108,12 @@ static __attribute__((unused)) int wifi_known_load(wifi_known_list_t *list) {
     snprintf(list->nets[0].password, sizeof(list->nets[0].password), "%s", g_partial ? "" : g_was_pass);
     list->nets[0].auth = g_unknown_saved ? WIFI_KNOWN_AUTH_UNKNOWN : g_was;
     list->count = 1;
-    return 1;
+    if (g_another_first) {
+        list->nets[1] = list->nets[0];
+        snprintf(list->nets[0].ssid, sizeof(list->nets[0].ssid), "first");
+        list->count = 2;
+    }
+    return list->count;
 }
 static void wifi_known_wipe(wifi_known_list_t *list) { memset(list, 0, sizeof(*list)); }
 /* As wifi_known.c's: the list read whole, or none (part of it unread). */
@@ -120,6 +126,15 @@ static __attribute__((unused)) wifi_known_list_t *wifi_known_snapshot(void) {
 static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) {
     if (list) { wifi_known_wipe(list); free(list); }
 }
+static __attribute__((unused)) bool wifi_known_put_back(wifi_known_list_t *list) {
+    wifi_known_drop(list);
+    return true;
+}
+static bool g_no_owe;   /* this build can't join OWE networks (CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA off) */
+static __attribute__((unused)) bool wifi_mgr_joins(wifi_known_auth_t auth) {
+    return auth == WIFI_KNOWN_AUTH_OPEN || auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE
+           || (auth == WIFI_KNOWN_AUTH_OWE && !g_no_owe);
+}
 static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
 static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
@@ -131,6 +146,7 @@ static bool wifi_mgr_joined_ap_broadcasts(void) { return g_broadcasts; }
 
 @HIDDEN_UNKNOWN@
 @FUNCTION@
+@CHOOSE@
 @REMEMBER@
 
 #define EXPECT(cond, what) do { if (!(cond)) { fprintf(stderr, "FAILED: %s\n", what); exit(1); } } while (0)
@@ -224,6 +240,36 @@ int main(void) {
     g_lookup_fails = true;
     EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "unreadable: not saved");
     g_lookup_fails = false;
+    // A saved network chosen to join moves first as it's saved, whatever the
+    // scan heard; one that can't be joined as saved, or read, changes nothing.
+    g_another_first = true;
+    g_heard_open = g_heard_owe = true;
+    g_was = WIFI_KNOWN_AUTH_SAE;
+    g_trial_ends = 0;
+    EXPECT(app_wifi_choose("net") && g_saved == WIFI_KNOWN_AUTH_SAE && !strcmp(g_saved_pass, "saved-secret")
+           && g_saved_hidden == -1 && g_trial_ends == 1, "chosen: first, as saved");
+    g_saved = (wifi_known_auth_t)-1;
+    EXPECT(app_wifi_choose("first") && g_saved == (wifi_known_auth_t)-1, "already first: nothing to write");
+    g_trial_ends = 0;
+    EXPECT(!app_wifi_choose("elsewhere"), "not saved: refused, never saved open");
+    g_unknown_saved = true;
+    EXPECT(!app_wifi_choose("net"), "an unnamed kind: refused");
+    g_unknown_saved = false;
+    g_partial = true;
+    EXPECT(!app_wifi_choose("net"), "a password that can't be read: refused");
+    g_partial = false;
+    // Saved as OWE on a build that can't join one: refused before it moves, so the network in use stays.
+    g_was = WIFI_KNOWN_AUTH_OWE;
+    g_was_pass = "";
+    g_no_owe = true;
+    EXPECT(!app_wifi_choose("net") && !app_wifi_choose("first"), "a kind this build can't join: refused");
+    EXPECT(g_saved == (wifi_known_auth_t)-1 && g_trial_ends == 0, "refused: nothing written");
+    g_no_owe = false;
+    EXPECT(app_wifi_choose("net") && g_saved == WIFI_KNOWN_AUTH_OWE && g_trial_ends == 1, "OWE where it joins: chosen");
+    g_saved = (wifi_known_auth_t)-1;
+    g_trial_ends = 0;
+    g_was_pass = "saved-secret";
+    g_was = WIFI_KNOWN_AUTH_SAE;
     // A setup's network: not hidden where the access point joined broadcasts
     // its name; else whether it's hidden isn't known (asked for by name until
     // a scan shows it), never saved hidden on one miss, nor visible because
@@ -297,6 +343,8 @@ class TypedWifiKindTest(unittest.TestCase):
         self.assertIsNotNone(hidden_unknown, "wifi_known.h's WIFI_KNOWN_HIDDEN_UNKNOWN")
         source = HARNESS.replace("@FUNCTION@", function_source(
             app, "void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden) {")).replace(
+            "@CHOOSE@", "\n".join(function_source(app, f) for f in (
+                "static bool saved_network_joinable(", "static int find_saved_network(", "bool app_wifi_choose("))).replace(
             "@REMEMBER@", function_source(app, "static bool remember_joined_wifi(")).replace(
             "@HIDDEN_UNKNOWN@", hidden_unknown.group(0))
         with tempfile.TemporaryDirectory() as name:

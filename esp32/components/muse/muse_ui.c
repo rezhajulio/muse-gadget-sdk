@@ -870,7 +870,8 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  * each with its own open decoder, so each one takes its own strip: with one
  * shared strip, a tile blended rows the other had just scaled into it.
  */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
+#if (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175) \
+    && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
     && !MUSE_HOME_UI && !CONFIG_MUSE_UI_THEME
 /* A personal pose can extend past the progress arc. Put the ring behind
  * that image only. Ten RGB565+A8 rows fit the old 16-row RGB565 budget. */
@@ -942,6 +943,22 @@ static lv_result_t muse_dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
 }
 
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+static void avatar_refresh(lv_event_t *event)
+{
+    muse_avatar_motion_refresh(lv_event_get_code(event) == LV_EVENT_REFR_START);
+}
+/* The clip decoder steps aside while a swipe moves the screen: a volume drag,
+ * or the tiles scrolling or resting off the face. LVGL moves the tiles in the
+ * input read that starts the drag, and the frame tick stops before the face
+ * from the first pixel off it, so the position counts, not only the scroll.
+ * Read from LVGL's own state every frame, never latched here. */
+static void avatar_swipe_sync(void)
+{
+    bool tiles = s_tv && (lv_obj_is_scrolling(s_tv) || lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face));
+    muse_avatar_motion_swiping(s_volume_swiping || tiles);
+}
+#endif
 static const muse_avatar_image_t *display_personal_avatar(void)
 {
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -3898,6 +3915,10 @@ static void build_overlays(void)
     /* The mic ring (muse_mic_ring.h): painted into every area on its way to
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    lv_display_add_event_cb(lv_display_get_default(), avatar_refresh, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), avatar_refresh, LV_EVENT_REFR_READY, NULL);
+#endif
     s_mic_ring_ready = true;
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
@@ -5185,6 +5206,12 @@ static void frame_tick_body(void)
 #endif
         s_last_mode = mode;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    /* Ahead of every return below (sleep, video, an app, the menu, an image,
+     * the tiles off the face): the pause starts with a swipe's first frame
+     * and ends with the first frame the face is back and still. */
+    avatar_swipe_sync();
+#endif
     passcode_rules_tick();
     update_card_wake();
     if (update_sleep()) {
@@ -5321,7 +5348,7 @@ static void frame_tick_body(void)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
-    muse_avatar_motion_tick(&pose);
+    muse_avatar_motion_tick(&pose);   /* during a volume drag it asks nothing (avatar_swipe_sync) */
 #endif
     const muse_avatar_image_t *personal = display_personal_avatar();
     if (personal) {

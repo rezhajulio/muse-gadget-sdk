@@ -106,6 +106,39 @@ def playback(audio):
     return bytes(output)
 
 
+@pytest.mark.parametrize("input_rate", [24000, 48000])
+def test_reports_device_audio_loss_on_close(monkeypatch, caplog, input_rate):
+    audio = open_audio(monkeypatch, (input_rate,), (24000,))
+    input_callback = audio._input_stream.options["callback"]
+    output_callback = audio._output_stream.options["callback"]
+    input_frames = input_rate // 25
+    pcm = bytes(input_frames * 2)
+    output = bytearray(FRAME_BYTES)
+    try:
+        for input_overflow, output_underflow in ((True, True), (True, False), (False, False)):
+            status = SimpleNamespace(input_overflow=input_overflow,
+                                     output_underflow=output_underflow)
+            if audio._input_stream is audio._output_stream:
+                input_callback(pcm, output, input_frames, None, status)
+            else:
+                input_callback(pcm, input_frames, None, status)
+                output_callback(output, 960, None, status)
+        assert not caplog.records
+    finally:
+        audio.close()
+    assert len(caplog.records) == 1
+    assert "2 input overflows, 1 output underflow" in caplog.messages[0]
+
+
+def test_clean_device_audio_close_is_quiet(monkeypatch, caplog):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    try:
+        playback(audio)
+    finally:
+        audio.close()
+    assert not caplog.records
+
+
 def test_capture_prefers_native_24k(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
         RawStream=FakeStream, PortAudioError=PortAudioError,

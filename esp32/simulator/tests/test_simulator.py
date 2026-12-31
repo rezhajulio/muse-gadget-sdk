@@ -296,4 +296,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    os.environ.pop("MUSE_SIM_BOARD", None)
     main()

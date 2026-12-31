@@ -51,9 +51,16 @@ function(mg_opus_fetch)
     else()
         set(urls ${MG_OPUS_URLS})
     endif()
+    # DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24+; pass it only there so
+    # older CMake still configures and newer CMake stays warning-free.
+    set(_muse_extract_timestamp "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+        set(_muse_extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    endif()
     FetchContent_Declare(mg_libopus
         URL ${urls}
         URL_HASH "SHA256=${MG_OPUS_SHA256}"
+        ${_muse_extract_timestamp}
         SOURCE_SUBDIR mg-no-subproject)   # never upstream's own build
     FetchContent_MakeAvailable(mg_libopus)
     FetchContent_GetProperties(mg_libopus)

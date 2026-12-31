@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
+from test_link_ota import function_source  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +44,10 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             binary = Path(tmpdir) / "link_wifi_known_harness"
+            app = (ROOT / "main" / "app.c").read_text()
+            # app_wifi_choose() on the real saved networks, as Settings > Wi-Fi runs it.
+            (Path(tmpdir) / "app_wifi_choose_under_test.c").write_text("\n".join(function_source(app, f) for f in (
+                "static bool saved_network_joinable(", "static int find_saved_network(", "bool app_wifi_choose(")))
             compile_proc = subprocess.run(
                 [
                     *cc,
@@ -60,6 +65,8 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                     str(JSON),
                     "-I",
                     str(ROOT / "tests" / "link_fakes"),
+                    "-I",
+                    tmpdir,
                     "-I",
                     str(ROOT / "main"),
                     str(ROOT / "tests" / "link_wifi_known_harness.c"),

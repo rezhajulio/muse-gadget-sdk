@@ -201,6 +201,17 @@ static void add_net_json(wifi_known_list_t *list, const cJSON *item) {
         network_proxy_parse(cJSON_GetObjectItemCaseSensitive(item, "proxy"), &first->proxy);
         return;
     }
+    // Likewise its proxy alone, when it isn't saved as the first network's
+    // (that write failed, or a power cut came before it): the copy keeps it
+    // until it is (save_locked()), and it's that network's own, for the same
+    // kind of network only.
+    if (list->count && !strcmp(list->nets[0].ssid, s->valuestring)) {
+        wifi_known_net_t *first = &list->nets[0];
+        if (first->proxy.type == NETWORK_PROXY_OFF && same_kind(first->auth, auth)) {
+            network_proxy_parse(cJSON_GetObjectItemCaseSensitive(item, "proxy"), &first->proxy);
+        }
+        return;
+    }
     int before = list->count;
     append(list, s->valuestring, password ? password : "", auth, hidden);
     if (list->count > before) {
@@ -531,7 +542,16 @@ static bool save_locked(wifi_known_list_t *list) {
         ok = false;
     }
 
-    if (proxy_text && !put(PROXY_KEY, proxy_text, NULL)) ok = false;
+    if (proxy_text && !put(PROXY_KEY, proxy_text, NULL)) {
+        // Not written, the first network's proxy is only with its copy among
+        // the others (written ahead of a move, or left by an earlier save that
+        // stopped here), which add_net_json() reads it from: they stay as they
+        // are, never saved without it.
+        ESP_LOGW(TAG, "saving the first Wi-Fi network's proxy failed");
+        free_json_text(proxy_text);
+        free_json_text(others);
+        return false;
+    }
     free_json_text(proxy_text);
 
     if (others) {

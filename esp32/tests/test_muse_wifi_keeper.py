@@ -62,6 +62,7 @@ class MuseWifiKeeper(unittest.TestCase):
 #define KEEP_RELOAD 8
 #define KEEP_WIFI 16
 #define KEEP_PROXY 32
+#define KEEP_JOIN 64
 #define STACK_MONITOR_INIT 0
 #define BIT_CONNECTED 1
 #define BIT_GOT_IP 2
@@ -81,10 +82,11 @@ static int xSemaphoreTake(SemaphoreHandle_t m, int w) { (void)m; (void)w; return
 static int xSemaphoreGive(SemaphoreHandle_t m) { (void)m; return pdTRUE; }
 static atomic_bool s_sta_idle;
 static bool wifi_on, connected, timer_pending, gate_busy;
-static bool s_away, s_nap, s_chosen, s_joining, s_linked, s_editing;
-static char s_ssid[33];
+static bool s_unsaved, s_away, s_nap, s_chosen, s_joining, s_linked, s_editing;
+static char s_ssid[33], s_want[33], s_fail[40];
 static TimerHandle_t s_reconnect_timer = (void *)1;
 static int disconnects, connects, joins;
+static bool joined_first;   /* the last join was of the network just chosen */
 static jmp_buf tick_end;
 typedef struct {
     bool on, saved, connected, timer, nap, busy;
@@ -126,7 +128,7 @@ static bool app_wifi_nap(void) {
 static bool muse_state_asleep(void) { return false; }
 static int64_t esp_timer_get_time(void) { return (at + 10LL) * 1000000; }
 static app_wifi_join_t app_wifi_join_saved(int timeout, bool first) {
-    (void)timeout; (void)first;
+    (void)timeout; joined_first = first;
     if (gate_busy) return APP_WIFI_BUSY;
     joins++;
     // join_saved_networks cancels wifi_mgr's reconnects before scanning.
@@ -143,7 +145,7 @@ static int s_lock, s_proxy_result, s_saved_count = 1;
 static bool s_proxy_pending, proxy_write_ok = true, proxy_read_ok = true;
 static char s_proxy_ssid[33] = "Office", ap_ssid[33] = "Office";
 static network_proxy_config_t s_proxy_next = {2}, active_proxy;
-static struct { char ssid[33]; network_proxy_config_t proxy; bool hidden, forgotten; } s_saved[1] = {{"Office", {0}, false, false}};
+static struct { char ssid[33]; network_proxy_config_t proxy; bool hidden, forgotten; } s_saved[2] = {{"Office", {0}, false, false}};
 static bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) { (void)ssid; (void)p; return proxy_write_ok; }
 static bool wifi_known_get_proxy(const char *ssid, network_proxy_config_t *p) { (void)ssid; *p = s_proxy_next; return proxy_read_ok; }
 static int trial_ends;   /* a person's proxy change ends a Wi-Fi trial (wifi_known.h) */
@@ -153,9 +155,13 @@ static void network_proxy_wipe(void *p, unsigned n) { memset(p, 0, n); }
 static void network_proxy_set_active(const network_proxy_config_t *p) { active_proxy = *p; }
 static int esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) { strcpy((char *)ap->ssid, ap_ssid); return ESP_OK; }
 static void set_fail(const char *s) { (void)s; }
+static struct { char ssid[33]; } s_aps[1];
+static int s_ap_count;
+static uint32_t kicked;
+static void keeper_kick(uint32_t bits) { kicked |= bits; }
 #undef strlcpy
 #define strlcpy(d, s, n) ((size_t)snprintf((d), (n), "%s", (s)))
-#define MUSE_WIFI_SAVED_MAX 1
+#define MUSE_WIFI_SAVED_MAX 2
 #define MUSE_SSID_MAX 32
 #define MUSE_PASS_MAX 64
 static char s_pass[MUSE_PASS_MAX + 1];
@@ -165,7 +171,17 @@ static bool gate_held;
 static bool app_setup_gate_try(void) { if (gate_busy || gate_held) return false; return gate_held = true; }
 static void app_setup_gate_give(void) { assert(gate_held); gate_held = false; }
 static unsigned app_setup_generation(void) { return setup_gen; }
-static void app_wifi_set_credentials(const char *ssid, const char *pass, bool hidden) { (void)ssid; (void)pass; (void)hidden; creds_saves++; }
+static char stored[128];   /* what was written to the saved networks, in order */
+static bool choose_ok = true;
+static void app_wifi_set_credentials(const char *ssid, const char *pass, bool hidden) {
+    (void)hidden; creds_saves++;
+    snprintf(stored + strlen(stored), sizeof(stored) - strlen(stored), "set %s %s;", ssid, pass);
+}
+static bool app_wifi_choose(const char *ssid) {
+    assert(gate_held);
+    if (choose_ok) snprintf(stored + strlen(stored), sizeof(stored) - strlen(stored), "choose %s;", ssid);
+    return choose_ok;
+}
 static bool app_wifi_forget(const char *ssid) { (void)ssid; forgets++; return true; }
 static bool wifi_mgr_cached_scan_has(const char *ssid) { (void)ssid; return false; }
 static void stack_monitor_poll(stack_monitor_t *s) { (void)s; }
@@ -185,9 +201,12 @@ static void xTaskNotifyWait(int a, unsigned b, uint32_t *pending, int wait) {
     }
     if (++at == nticks) longjmp(tick_end, 1);
     apply_tick();
-    *pending = KEEP_WIFI;
+    *pending = KEEP_WIFI | kicked;
+    kicked = 0;
 }
-''' + constants + function_source(glue, "static bool save_saved(") + function_source(glue, "static void save_proxy(") + function_source(glue, "static void keeper_task(") + r'''
+''' + constants + "\n".join(function_source(glue, f) for f in (
+            "static bool seen_in_scan_locked(", "static void op_wifi_set(", "static void op_wifi_join(",
+            "static void op_wifi_forget(")) + function_source(glue, "static bool save_saved(") + function_source(glue, "static void save_proxy(") + function_source(glue, "static void keeper_task(") + r'''
 static void run(void) {
     apply_tick();
     if (!setjmp(tick_end)) keeper_task(NULL);
@@ -272,6 +291,7 @@ int main(int argc, char **argv) {
     }
     case 12: { // Wi-Fi changes made before the pairing changed hands are dropped, under the gate.
         s_editing = true; s_edit_setup_gen = 1; setup_gen = 2; s_saved[0].forgotten = true; strcpy(s_ssid, "Home");
+        s_unsaved = true;   // a password set then, still to write
         int64_t next = 99;
         assert(save_saved(KEEP_SAVE | KEEP_FORGET, &next));
         assert(creds_saves == 0 && forgets == 0 && !gate_held && !s_editing && next == 99);
@@ -287,8 +307,103 @@ int main(int argc, char **argv) {
     case 14: { // Changes made under the current setup are written.
         s_editing = true; s_edit_setup_gen = setup_gen = 3; s_saved[0].forgotten = true; strcpy(s_ssid, "Home");
         int64_t next = 99;
+        s_unsaved = true;
         assert(save_saved(KEEP_SAVE | KEEP_FORGET, &next));
         assert(creds_saves == 1 && forgets == 1 && !gate_held && !s_editing);
+        break;
+    }
+    case 15: { // A saved network tapped before its new password is written: the password is written, then it's joined.
+        op_wifi_set("Office", "new-pass");
+        op_wifi_join("Office");
+        assert(kicked == (KEEP_SAVE | KEEP_JOIN) && !strcmp(s_pass, "new-pass"));
+        int64_t next = 99;
+        gate_busy = true;
+        assert(!save_saved(kicked, &next) && !stored[0] && s_editing && s_want[0]);   // kept for the next pass
+        gate_busy = false;
+        assert(save_saved(kicked, &next));
+        assert(!strcmp(stored, "set Office new-pass;choose Office;") && s_chosen && !s_want[0]);
+        break;
+    }
+    case 16: { // Tapping the network in use, or one a join under way has just reached, keeps the connection.
+        connected = true; s_creds_gen = 5;
+        op_wifi_join("Office");
+        assert(!kicked && !s_want[0] && !s_editing);   // nothing for the keeper to write or read again
+        connected = false;
+        op_wifi_join("Office");
+        connected = true;   // the join under way reached it before the keeper wrote the choice
+        int64_t next = 99;
+        assert(save_saved(kicked, &next));
+        assert(!stored[0] && s_creds_gen == 5 && !s_chosen && !disconnects);
+        break;
+    }
+    case 17: { // Another one is moved first and joined; one that can't be joined as saved leaves the connection.
+        connected = true; strcpy(ap_ssid, "Home"); s_creds_gen = 5; choose_ok = false;
+        int64_t next = 99;
+        op_wifi_join("Office");
+        assert(save_saved(kicked, &next));
+        assert(s_creds_gen == 5 && !s_chosen && !disconnects);
+        choose_ok = true;
+        op_wifi_join("Office");
+        assert(save_saved(kicked, &next));
+        assert(!strcmp(stored, "choose Office;") && s_creds_gen == 6 && s_chosen && creds_saves == 0);
+        break;
+    }
+    case 18: { // Not a saved one, or one forgotten, or given a new password, since: no join of its own.
+        op_wifi_join("Elsewhere");
+        assert(!kicked && !s_want[0] && !s_editing);
+        op_wifi_join("Office");
+        op_wifi_set("Office", "new-pass");
+        assert(!s_want[0]);
+        op_wifi_join("Office");
+        op_wifi_forget("Office");
+        assert(!s_want[0]);
+        kicked = 0;
+        op_wifi_join("Office");
+        assert(!kicked && !s_want[0]);
+        break;
+    }
+    case 19: { // A choice made before the pairing changed hands is dropped.
+        op_wifi_join("Office");
+        setup_gen++;
+        int64_t next = 99;
+        assert(save_saved(kicked, &next));
+        assert(!stored[0] && !s_chosen && !s_want[0]);
+        break;
+    }
+    case 20: { // A password set after the keeper woke for a join is written with it, and not again by its own wake.
+        op_wifi_join("Office");
+        uint32_t woke = kicked;
+        op_wifi_set("Office", "new-pass");
+        int64_t next = 99;
+        assert(save_saved(woke, &next));
+        assert(!strcmp(stored, "set Office new-pass;"));
+        assert(save_saved(KEEP_SAVE, &next) && creds_saves == 1);
+        break;
+    }
+    case 21: { // Through the keeper: on another network, a tap leaves it and joins the one chosen.
+        strcpy(ap_ssid, "Home");
+        ticks[0] = ticks[1] = (tick_t){ .on = true, .saved = true, .connected = true };
+        ticks[2] = (tick_t){ .on = true, .saved = true };
+        nticks = 3;
+        op_wifi_join("Office");
+        run();
+        assert(!strcmp(stored, "choose Office;") && creds_saves == 0);
+        assert(joins == 1 && joined_first && connected);
+        break;
+    }
+    case 22: { // The network in use tapped after another change not written yet: the last tap wins.
+        connected = true; s_creds_gen = 5;
+        strcpy(s_saved[1].ssid, "Home"); s_saved_count = 2;
+        op_wifi_join("Home");
+        op_wifi_join("Office");   // before the keeper wrote Home's move: Home's goes
+        int64_t next = 99;
+        assert(save_saved(kicked, &next));
+        assert(!stored[0] && s_creds_gen == 5 && !s_chosen);
+        kicked = 0;
+        op_wifi_set("Cafe", "cafe-pass");   // a network typed, not written yet: it would leave Office
+        op_wifi_join("Office");
+        assert(save_saved(kicked, &next));
+        assert(!strcmp(stored, "set Cafe cafe-pass;choose Office;") && s_chosen);
         break;
     }
     default: return 2;
@@ -348,6 +463,11 @@ int main(int argc, char **argv) {
 
     def test_wifi_changes_from_before_a_reset_are_dropped(self):
         for case in (12, 13, 14):
+            with self.subTest(case=case):
+                self.run_case(case)
+
+    def test_joining_a_saved_network(self):
+        for case in (15, 16, 17, 18, 19, 20, 21, 22):
             with self.subTest(case=case):
                 self.run_case(case)
 

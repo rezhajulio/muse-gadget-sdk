@@ -81,7 +81,14 @@ same cell, for CJK punctuation, kana, the 6763 hanzi of GB2312 and the
 fullwidth forms. It has no Hangul, so Korean shows as boxes with it.
 `tools/muse/gen_cjk_noto_font.sh` regenerates it from Noto Sans SC Medium
 2.004 at a fixed noto-cjk commit, and stops if the download's SHA-256 is not
-the one it names.
+the one it names. It's the one font here stored with LVGL's lossless RLE
+compression (`.bitmap_format = 1`), about 800 KB of flash rather than the
+940 KB it takes uncompressed, so `CONFIG_MUSE_CJK_FONT_NOTO` selects
+`LV_USE_FONT_COMPRESSED`, LVGL's decoder. Its stored bits are no pixels: draw
+it through LVGL, or decode a glyph into a draw buffer with
+`lv_font_get_glyph_bitmap()` as the subtitle band does (`muse_subs.c`), never
+with `req_raw_bitmap`. The build decodes it with each glyph's own RLE state
+(`cmake/lvgl_font_fix.cmake`), as two draw threads do at once.
 
 `muse_font_cjk_noto_tc_16.c` is its Traditional Chinese counterpart, built in
 instead of Unifont with `CONFIG_MUSE_CJK_FONT_NOTO_TC`: Noto Sans TC Medium at

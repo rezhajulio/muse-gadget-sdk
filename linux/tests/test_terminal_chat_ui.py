@@ -240,6 +240,23 @@ def test_missing_wheel_constants_preserve_keyboard_support(display, monkeypatch)
             view.close()
 
 
+@pytest.mark.parametrize('glyph', ['e\u0301', 'か\u3099', 'a\u0323\u0302'])
+@pytest.mark.parametrize(('keys', 'expected'), [
+    ([curses.KEY_HOME, curses.KEY_RIGHT, curses.KEY_DC], 'ab'),
+    ([curses.KEY_LEFT, curses.KEY_BACKSPACE], 'ab'),
+    ([curses.KEY_HOME, curses.KEY_RIGHT, curses.KEY_RIGHT, 'X'], 'a{}Xb'),
+    ([curses.KEY_LEFT, curses.KEY_LEFT, 'X'], 'aX{}b'),
+])
+def test_edit_keeps_combining_marks_with_their_base(display, glyph, keys, expected):
+    display.screen.keys.extend(['a', *glyph, 'b', *keys, '\n'])
+    assert asyncio.run(display.readline(65536)) == (expected.format(glyph) + '\n').encode()
+
+
+def test_edit_can_remove_a_leading_combining_mark(display):
+    display.screen.keys.extend(['\u0301', 'a', curses.KEY_HOME, curses.KEY_DC, '\n'])
+    assert asyncio.run(display.readline(65536)) == b'a\n'
+
+
 def test_editor_unicode_delete_and_exit(display):
     display.screen.keys.extend(['a', '界', 'b', curses.KEY_LEFT,
                                 curses.KEY_BACKSPACE, 'é', curses.KEY_HOME,
@@ -388,6 +405,35 @@ def test_editing_across_wrapped_rows_preserves_message(display):
         display.screen.keys.append('\n')
         assert await reader == b'hallo wonderful worl!\n'
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('word', ['abcd', '界界', 'e\u0301abc'])
+def test_draft_cursor_distinguishes_spaces_at_a_full_row(display, word):
+    display.screen.size = (8, 11)  # four input cells and a spare column
+    display.draft = word + '   x'
+    positions = []
+    for offset in range(4):
+        display.cursor = len(word) + offset
+        display.dirty = True
+        display.draw()
+        positions.append(display.screen.cursor)
+    assert positions == [(5, 10), (6, 6), (6, 7), (6, 8)]
+    assert display.screen.rows[6] == '        x'
+    display.screen.keys.extend([curses.KEY_LEFT, '!', '\n'])
+    assert asyncio.run(display.readline(65536)) == (word + '  ! x\n').encode()
+
+
+def test_draft_cursor_before_and_after_a_trailing_wrap_space(display):
+    display.screen.size = (8, 11)
+    display.draft = 'abcd '
+    display.cursor = 4
+    display.draw()
+    assert display.screen.cursor == (5, 10)
+    display.cursor = 5
+    display.dirty = True
+    display.draw()
+    assert display.screen.cursor == (6, 6)
+
 
 def test_full_width_and_unicode_draft_cursor(display):
     display.screen.size = (8, 15)

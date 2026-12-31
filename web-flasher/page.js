@@ -500,7 +500,7 @@ if (pacing) {
   });
   customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
-    getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, erase: board?.erase ?? true }),
+    getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, flashMB: board?.flash_mb, erase: board?.erase ?? true }),
     beforeChange: async (loader, size, dialog) => {
       if (!backupOpt?.checked) return;
       const run = installRun;

@@ -89,6 +89,7 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     if mic_stats:
         assert "0.040 s sent" in out and "0.040 s muted" in out and "100.0%" in out
         assert "1 frame(s) below threshold" in out
+        assert "0.000 s discarded by input gate" in out
     else:
         assert "Mic:" not in out
     text = out + caplog.text

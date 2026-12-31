@@ -327,6 +327,11 @@ class VideoCall:
                 await send(bytes(pending[:FRAME_48K_BYTES]))
                 del pending[:FRAME_48K_BYTES]
             if realtime and not queued_source:
+                # Let cancellation and playback run between buffered captures.
+                # In half duplex, starting playback here would mute audio
+                # already captured before the speaker started.
+                if not self.half_duplex:
+                    await asyncio.sleep(0)
                 deadline = time.monotonic()
         if pending:
             await send(bytes(pending).ljust(FRAME_48K_BYTES, b"\0"))

@@ -108,8 +108,9 @@ menu "Muse"
 
     config MUSE_LATEST_REPLY
         bool "Latest reply screen"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_VOICE_SESSION
-        default y
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_18
+        depends on SPIRAM && MUSE_VOICE_SESSION
+        default y if MUSE_BOARD_WAVESHARE_S3_175C
         help
             Swipe right from Main to reread the latest received answer.
             Keeps up to 32 KiB in PSRAM until reboot; receiver message slots
@@ -677,12 +678,15 @@ menu "Muse"
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
         depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
         default n
+        select LV_USE_FONT_COMPRESSED
         help
             Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
             1-bit bitmaps, in the same 16 px cell. Covers the 6763 hanzi of
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
-            rarer characters and Korean show as boxes. Takes about 910 KB of
-            flash, against about 1.2 MB. E-paper boards draw Unifont only.
+            rarer characters and Korean show as boxes. Stored with
+            LVGL's lossless font compression, so it takes about 800 KB
+            of flash, against about 1.2 MB. E-paper boards draw
+            Unifont only.
 
     config MUSE_CJK_FONT_NOTO_TC
         bool "Draw CJK captions with Noto Sans TC (Traditional Chinese) instead of Unifont"

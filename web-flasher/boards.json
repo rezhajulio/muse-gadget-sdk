@@ -29,7 +29,15 @@
     ]
   },
   {
+    "board": "muse-waveshare-s3-143c",
+    "name": "Waveshare ESP32-S3-Touch-AMOLED-1.43C",
+    "usb": [
+      "303a:1001"
+    ]
+  },
+  {
     "board": "muse-waveshare-s3-175c",
+    "flash_mb": 32,
     "name": "Waveshare ESP32-S3-Touch-AMOLED-1.75C",
     "usb": [
       "303a:1001"
@@ -149,6 +157,7 @@
   },
   {
     "board": "muse-waveshare-s3-175",
+    "flash_mb": 16,
     "name": "Waveshare ESP32-S3-Touch-AMOLED-1.75",
     "usb": [
       "303a:1001"

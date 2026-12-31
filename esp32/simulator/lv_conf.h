@@ -72,6 +72,9 @@
  * selects it there) needs the large format's bitmap offsets; every font reads
  * the same in it. */
 #define LV_FONT_FMT_TXT_LARGE 1
+/* The Noto Sans SC caption font (CONFIG_MUSE_CJK_FONT_NOTO, which selects it
+ * there) is stored compressed; without the decoder its glyphs draw blank. */
+#define LV_USE_FONT_COMPRESSED 1
 
 #define LV_USE_THEME_DEFAULT 1
 #define LV_THEME_DEFAULT_DARK 1

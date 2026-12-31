@@ -15,7 +15,9 @@
 
 # Regenerates components/muse/fonts/muse_font_cjk_noto_16.c: Noto Sans SC
 # Medium at 16 px, 4 bpp, for CJK punctuation, kana, the 6763 hanzi of GB2312
-# and the fullwidth forms. Needs curl, shasum, python3 and npx.
+# and the fullwidth forms, stored with LVGL's RLE compression, lv_font_conv's
+# default (CONFIG_MUSE_CJK_FONT_NOTO selects LV_USE_FONT_COMPRESSED, its
+# decoder). Needs curl, shasum, python3 and npx.
 set -eu
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -43,7 +45,7 @@ for hi in range(0xB0, 0xF8):
             pass
 print(",".join(hex(c) for c in sorted(cps)))')
 npx -y lv_font_conv@1.5.3 --font "$TMP/noto.otf" --size 16 --bpp 4 \
-    --format lvgl --lv-font-name muse_font_cjk_noto_16 --no-compress \
+    --format lvgl --lv-font-name muse_font_cjk_noto_16 \
     -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r "$HANZI" -o "$TMP/font.c"
 # Noto's notice, above lv_font_conv's own header.
 { cat <<'EOF'

@@ -58,8 +58,9 @@ typedef struct {
     network_proxy_config_t proxy;
 } saved_net_t;
 static int s_lock;
-static char s_ssid[MUSE_SSID_MAX + 1], s_pass[MUSE_PASS_MAX + 1], s_fail[40];
+static char s_ssid[MUSE_SSID_MAX + 1], s_pass[MUSE_PASS_MAX + 1], s_want[MUSE_SSID_MAX + 1], s_fail[40];
 static uint32_t s_creds_gen;
+static bool s_unsaved;
 static volatile bool s_editing, s_chosen, s_away;
 static unsigned s_edit_setup_gen;
 static saved_net_t s_saved[MUSE_WIFI_SAVED_MAX];

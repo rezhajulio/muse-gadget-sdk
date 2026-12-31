@@ -14,6 +14,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 // The browser module, as it is (Node 22 loads it as an ES module).
 const { installFlasherHooks } = await import(new URL("../flasher-hooks.js", import.meta.url));
@@ -325,4 +326,26 @@ test("a complete backup runs once, before erase and write", async () => {
   assert.equal(attempts, 1);
   assert.equal(calls.erasing, 1);
   assert.equal(calls.installed.length, 1);
+});
+
+test("the two round variants share a minimum but require different flash chips", async () => {
+  const boards = JSON.parse(readFileSync(new URL("../boards.json", import.meta.url)));
+  for (const [suffix, expected] of [["175", 16], ["175c", 32]]) {
+    const board = boards.find((b) => b.board === "muse-waveshare-s3-" + suffix);
+    assert.equal(board.flash_mb, expected);
+    for (const actual of [0, 16, 32]) {
+      const { calls, selection, loader } = fixture({ minFlashBytes: 16 * MB, size: actual * MB });
+      selection.flashMB = board.flash_mb;
+      await loader.eraseFlash();
+      if (actual === expected) {
+        assert.equal(calls.erases.length, 1);
+        // Same minimum, different board. Never reuse the earlier approval.
+        selection.flashMB = expected === 16 ? 32 : 16;
+      } else {
+        assert.equal(calls.erases.length, 0);
+      }
+      await assert.rejects(loader.writeFlash({}), actual ? /selected model/ : /Cannot verify/);
+      assert.equal(calls.writes.length, 0);
+    }
+  }
 });

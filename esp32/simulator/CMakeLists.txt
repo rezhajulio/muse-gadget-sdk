@@ -29,6 +29,12 @@ if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 include(FetchContent)
+# DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24+; pass it only there so
+# older CMake still configures and newer CMake stays warning-free.
+set(_muse_extract_timestamp "")
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+    set(_muse_extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
 find_package(Threads REQUIRED)
 
 set(CMAKE_C_STANDARD 11)
@@ -93,6 +99,7 @@ if(NOT MUSE_SIM_SDL_TARGET)
         SDL2
         URL "https://github.com/libsdl-org/SDL/archive/refs/tags/release-${MUSE_SIM_SDL_FETCH_VERSION}.tar.gz"
         URL_HASH "SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b"
+        ${_muse_extract_timestamp}
     )
     FetchContent_MakeAvailable(SDL2)
     set(MUSE_SIM_SDL_TARGET SDL2::SDL2-static)
@@ -144,18 +151,22 @@ if(NOT MUSE_SIM_FETCH_DEPS)
                 "was not found and MUSE_SIM_FETCH_DEPS is OFF")
     endif()
     # A system library is already compiled, so the build cannot apply the
-    # firmware's fixes for LVGL 9.6's image transform reads and draw buffer
-    # sizes to it (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake);
-    # the simulator would then render differently from a board, and its
-    # sanitizer tests would fault.
+    # firmware's fixes for LVGL 9.6's image transform reads, draw buffer sizes
+    # and compressed-font decoder to it (cmake/lvgl_transform_fix.cmake,
+    # cmake/lvgl_draw_buf_fix.cmake, cmake/lvgl_font_fix.cmake); the simulator
+    # would then render differently from a board, and its sanitizer tests would
+    # fault.
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_draw_buf_fix.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_font_fix.cmake")
     if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION OR
-       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_DRAW_BUF_FIX_VERSION)
+       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_DRAW_BUF_FIX_VERSION OR
+       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_FONT_FIX_VERSION)
         message(FATAL_ERROR
-                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform and draw "
-                "buffer fixes: build with MUSE_SIM_FETCH_DEPS=ON until an LVGL release has them "
-                "(cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake)")
+                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform, draw "
+                "buffer and font decoder fixes: build with MUSE_SIM_FETCH_DEPS=ON until an LVGL "
+                "release has them (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake, "
+                "cmake/lvgl_font_fix.cmake)")
     endif()
 else()
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)
@@ -168,6 +179,7 @@ else()
         lvgl
         URL "https://github.com/lvgl/lvgl/archive/refs/tags/v${MUSE_SIM_LVGL_VERSION}.tar.gz"
         URL_HASH "SHA256=b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df"
+        ${_muse_extract_timestamp}
     )
     FetchContent_MakeAvailable(lvgl)
     set(MUSE_SIM_LVGL_TARGET lvgl::lvgl)
@@ -181,6 +193,11 @@ else()
     muse_lvgl_draw_buf_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"
                                 MUSE_SIM_LVGL_DRAW_BUF_FIXED)
     muse_lvgl_draw_buf_fix_target(lvgl "${MUSE_SIM_LVGL_DRAW_BUF_FIXED}" "${lvgl_SOURCE_DIR}")
+    # And its fix for LVGL 9.6's compressed-font decoder state (cmake/lvgl_font_fix.cmake):
+    # the simulator's two draw threads decode the Noto Sans SC font at once too.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_font_fix.cmake")
+    muse_lvgl_font_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_font_fix" MUSE_SIM_LVGL_FONT_FIXED)
+    muse_lvgl_font_fix_target(lvgl "${MUSE_SIM_LVGL_FONT_FIXED}" "${lvgl_SOURCE_DIR}")
 
     # Both LVGL's SDL display driver and its SDL2 OS abstraction include SDL
     # headers while LVGL itself is compiled.
@@ -489,22 +506,29 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_avatar_motion_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_avatar_motion_ui COMMAND muse_avatar_motion_ui_test)
-    set_tests_properties(muse_avatar_motion_ui PROPERTIES
+    add_test(NAME muse_avatar_motion_ui_compact COMMAND muse_avatar_motion_ui_test compact)
+    set_tests_properties(muse_avatar_motion_ui muse_avatar_motion_ui_compact PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
 
-    add_executable(muse_avatar_ring_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
-        "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
-    target_include_directories(muse_avatar_ring_ui_test PRIVATE ${caption_includes})
-    target_link_libraries(muse_avatar_ring_ui_test PRIVATE ${caption_libraries})
-    target_compile_options(muse_avatar_ring_ui_test PRIVATE ${caption_compile_options})
-    target_compile_definitions(muse_avatar_ring_ui_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_ANIMATIONS=1
-        TEST_S3_18_RING=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_18=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=1)
-    if(MUSE_SIM_SANITIZERS)
-        target_link_options(muse_avatar_ring_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    endif()
-    add_test(NAME muse_avatar_ring_ui COMMAND muse_avatar_ring_ui_test)
-    set_tests_properties(muse_avatar_ring_ui PROPERTIES
-        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    foreach(panel IN ITEMS 18 175C)
+        set(ring_test muse_avatar_ring_ui)
+        if(panel STREQUAL "175C")
+            set(ring_test muse_avatar_round_ring_ui)
+        endif()
+        add_executable(${ring_test}_test tests/avatar_motion_ui_harness.c ${caption_sources}
+            "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
+        target_include_directories(${ring_test}_test PRIVATE ${caption_includes})
+        target_link_libraries(${ring_test}_test PRIVATE ${caption_libraries})
+        target_compile_options(${ring_test}_test PRIVATE ${caption_compile_options})
+        target_compile_definitions(${ring_test}_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_ANIMATIONS=1
+            TEST_AVATAR_RING=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_${panel}=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=1)
+        if(MUSE_SIM_SANITIZERS)
+            target_link_options(${ring_test}_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+        add_test(NAME ${ring_test} COMMAND ${ring_test}_test)
+        set_tests_properties(${ring_test} PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    endforeach()
 
     add_executable(muse_volume_swipe_test tests/volume_swipe_harness.c ${caption_sources})
     target_include_directories(muse_volume_swipe_test PRIVATE ${caption_includes})
@@ -591,7 +615,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_latest_reply_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_latest_reply COMMAND muse_latest_reply_test)
-    set_tests_properties(muse_latest_reply PROPERTIES
+    add_test(NAME muse_latest_reply_s3_18 COMMAND muse_latest_reply_test s3-18)
+    set_tests_properties(muse_latest_reply muse_latest_reply_s3_18 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
     # CJK beside the screen language's letters on reply pages and the home's state line: a Brazilian Portuguese
     # build with Unifont's CJK, Vietnamese ones with Noto Sans SC's and TC's, and a Portuguese ESP-Mosaico one with its 24 px Korean
@@ -851,6 +876,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
                  COMMAND muse_settings_text_test 172 320 0 1.47 ${scenario})
     endforeach()
     add_test(NAME muse_settings_round_466 COMMAND muse_settings_text_test 466 466 1 1.75 geometry)
+    add_test(NAME muse_settings_round_466_saved COMMAND muse_settings_text_test 466 466 1 1.75 saved)
+    add_test(NAME muse_settings_round_240_saved COMMAND muse_settings_text_test 240 240 1 1.28 saved)
     add_test(NAME muse_settings_round_466_rotation COMMAND muse_settings_text_test 466 466 1 1.75 rotation)
     add_test(NAME muse_settings_round_466_slider_lost COMMAND muse_settings_text_test 466 466 1 1.75 slider-lost)
     add_test(NAME muse_settings_round_412 COMMAND muse_settings_text_test 412 412 1 1.45 geometry)
@@ -963,6 +990,15 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     list(FILTER settings_tests INCLUDE REGEX "^muse_settings_")
     set_tests_properties(${settings_tests} PROPERTIES ENVIRONMENT "${MUSE_SIM_TEST_ENVIRONMENT}" TIMEOUT 30)
     include("${CMAKE_CURRENT_SOURCE_DIR}/avatar_theme_tests.cmake")
+
+    # Ignore the shell's board selection unless the test specifies its own board.
+    get_property(sim_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS sim_tests)
+        get_property(test_env TEST "${test}" PROPERTY ENVIRONMENT)
+        if(NOT "${test_env}" MATCHES "(^|;)MUSE_SIM_BOARD=")
+            set_property(TEST "${test}" APPEND PROPERTY ENVIRONMENT_MODIFICATION "MUSE_SIM_BOARD=unset:")
+        endif()
+    endforeach()
 
 endif()
 

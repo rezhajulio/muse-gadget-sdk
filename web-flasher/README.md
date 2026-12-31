@@ -151,7 +151,11 @@ partition table). The manifest's parts are named by their content
 installer's downloads stops the install instead of mixing builds. The minimum
 is the one in the manifest the installer installs; Connect & install stays off until the selected board's manifest has
 loaded with it (a manifest that takes over 20 seconds fails like a missing
-one), and with no minimum nothing is erased or written. It doesn't check
+one), and with no minimum nothing is erased or written. For the Waveshare
+1.75 and 1.75C the installer also requires the exact capacity declared in
+`boards.json` (`flash_mb`). Both use the same USB ID and the same partition
+minimum. A mismatch or an unknown capacity stops the install before erase or
+write. Check the model on the board even if the capacity matches. It doesn't check
 PSRAM: esptool only sees PSRAM inside the chip's package, and some boards
 have it beside the chip.
 

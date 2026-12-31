@@ -1298,7 +1298,7 @@ UI, to save flash. To turn them on, add
 Japanese and Korean in captions** under **Muse** in the build's `menuconfig`,
 and rebuild. That's GNU Unifont, about 1.2 MB of flash.
 [`devices/sdkconfig.muse-cjk-noto`](sdkconfig.muse-cjk-noto) in its place
-draws anti-aliased Noto Sans SC instead, about 910 KB: kana and GB2312's
+draws anti-aliased Noto Sans SC instead, about 800 KB: kana and GB2312's
 hanzi, no Hangul. For Traditional Chinese,
 [`devices/sdkconfig.muse-cjk-noto-tc`](sdkconfig.muse-cjk-noto-tc) draws Noto
 Sans TC the same way, about 770 KB: Big5's frequently used hanzi, bopomofo and

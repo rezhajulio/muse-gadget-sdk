@@ -147,6 +147,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build/simulator --output-on-failure
 
+      - name: Test simulator board isolation
+        if: matrix.name == 'Linux'
+        run: MUSE_SIM_BOARD=wg1200 ctest --test-dir build/simulator --output-on-failure
+
       # The Muse Gadgets test apps' protocol code (capabilities, the token proof), on the
       # desktop JVM and as a macOS executable: the runner has the Android SDK, a JDK and Swift.
       - name: Test app host tests

@@ -21,6 +21,7 @@
 
 #include "cJSON.h"
 #include "config_store.h"
+#include "esp_log.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "wifi_known.h"
@@ -54,6 +55,7 @@ static int s_locked;
 static int s_commit_budget = -1;   // commits left before the power goes (-1: never)
 static const char *s_unreadable;   // a key whose value can't be read
 static const char *s_unerasable;   // a key whose erase fails
+static const char *s_unwritable;   // a key whose write fails
 
 // ---- Fakes ------------------------------------------------------------------
 
@@ -113,6 +115,7 @@ static void fake_reset(void) {
     s_commit_budget = -1;
     s_unreadable = NULL;
     s_unerasable = NULL;
+    s_unwritable = NULL;
     CHECK(config_resume_owner_reset(), "fresh device boot");
 }
 
@@ -160,6 +163,7 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value,
 
 esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value) {
     (void)handle;
+    if (s_unwritable && !strcmp(key, s_unwritable)) return ESP_FAIL;
     s_pending_set = true;
     snprintf(s_pending_key, sizeof(s_pending_key), "%s", key);
     snprintf(s_pending_value, sizeof(s_pending_value), "%s", value);
@@ -1336,8 +1340,89 @@ static void test_trial_owed_and_joins(void) {
     CHECK(config_resume_owner_reset(), "reboot after the reset");
 }
 
+// app.c's app_wifi_choose() (Settings > Wi-Fi, a saved network tapped), on these saved networks.
+static const char *TAG = "app";
+static bool s_no_owe;   // a build without OWE station support
+static bool wifi_mgr_joins(wifi_known_auth_t auth) {
+    return auth == WIFI_KNOWN_AUTH_OPEN || auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE
+           || (auth == WIFI_KNOWN_AUTH_OWE && !s_no_owe);
+}
+#include "app_wifi_choose_under_test.c"
+
+// A network chosen to join moves first whole or not at all: under a proxy
+// write that keeps failing, a move that isn't stored leaves every network in
+// its place with its own proxy (the first's included, whose proxy write fails
+// too as it's put back), and so do the saves after it; once the write goes
+// through, the move is stored whole.
+// Whether the saved network ssid has this proxy (none, with no host).
+static bool has_proxy(const char *ssid, const char *host, int port) {
+    network_proxy_config_t out;
+    if (!wifi_known_get_proxy(ssid, &out)) return false;
+    if (!host) return out.type == NETWORK_PROXY_OFF;
+    return out.type == NETWORK_PROXY_HTTP && out.port == port && !strcmp(out.host, host)
+           && !strcmp(out.password, "secret");
+}
+
+static void test_a_choice_moves_whole_or_not_at_all(void) {
+    network_proxy_config_t office = {.type = NETWORK_PROXY_HTTP, .host = "proxy.example",
+                                      .port = 3128, .username = "agent", .password = "secret"};
+    network_proxy_config_t home = {.type = NETWORK_PROXY_HTTP, .host = "home.example",
+                                    .port = 8080, .username = "me", .password = "secret"};
+    for (int both = 0; both < 2; both++) {
+        const char *home_host = both ? "home.example" : NULL;
+        fake_reset();
+        remember("Office", "wifi1", 0);
+        CHECK(wifi_known_set_proxy("Office", &office), "proxy");
+        remember("Home", "home-pass", 0);
+        if (both) CHECK(wifi_known_set_proxy("Home", &home), "Home's proxy");
+        s_unwritable = "wifi_proxy";   // no first network's proxy can be written
+        for (int tries = 0; tries < 2; tries++) {
+            CHECK(!app_wifi_choose("Office"), "both=%d: the move isn't stored", both);
+            CHECK(has_proxy("Office", "proxy.example", 3128), "both=%d try %d: Office keeps its proxy", both, tries);
+            CHECK(has_proxy("Home", home_host, 8080), "both=%d try %d: Home keeps its own", both, tries);
+            expect_order((const char *[]){"Home", "Office"}, 2);
+            CHECK(joinable("Home") && joinable("Office"), "both=%d: both still joinable", both);
+        }
+        network_proxy_config_t through;
+        CHECK(wifi_known_join_proxy("Home", WIFI_KNOWN_AUTH_PSK, &through)
+              && through.type == (both ? NETWORK_PROXY_HTTP : NETWORK_PROXY_OFF), "both=%d: Home's join", both);
+        s_unwritable = NULL;
+        CHECK(app_wifi_choose("Office"), "both=%d: chosen once it can be stored", both);
+        expect_order((const char *[]){"Office", "Home"}, 2);
+        remember("Cafe", "cafe-pass", 0);   // saves after it keep both
+        expect_order((const char *[]){"Cafe", "Office", "Home"}, 3);
+        CHECK(has_proxy("Office", "proxy.example", 3128) && has_proxy("Home", home_host, 8080),
+              "both=%d: moved with their proxies", both);
+    }
+
+    // A copy of the first network saved as the other kind (secured, where
+    // it's open now) never lends it its proxy.
+    fake_reset();
+    remember("Office", "", 0);
+    fake_put("wifi_others", "[{\"s\":\"Office\",\"p\":\"wifi1\",\"a\":\"psk\","
+                            "\"proxy\":{\"type\":\"http\",\"host\":\"proxy.example\",\"port\":3128}}]");
+    CHECK(load() == 1 && !s_list.nets[0].password[0] && s_list.nets[0].proxy.type == NETWORK_PROXY_OFF,
+          "open Office: not the secured copy's proxy");
+}
+
+// A network of a kind this build can't join (OWE without its support) is
+// never moved first for a join the driver refuses.
+static void test_a_network_this_build_cant_join_isnt_chosen(void) {
+    fake_reset();
+    remember_as("Cafe", "", WIFI_KNOWN_AUTH_OWE, 0);
+    remember("Home", "home-pass", 0);
+    s_no_owe = true;
+    CHECK(!app_wifi_choose("Cafe"), "OWE on a build that can't join it: refused");
+    expect_order((const char *[]){"Home", "Cafe"}, 2);
+    s_no_owe = false;
+    CHECK(app_wifi_choose("Cafe"), "OWE where it joins: chosen");
+    expect_order((const char *[]){"Cafe", "Home"}, 2);
+}
+
 int main(void) {
     wifi_known_init();
+    test_a_choice_moves_whole_or_not_at_all();
+    test_a_network_this_build_cant_join_isnt_chosen();
     test_power_cut_never_pairs_a_proxy_with_an_open_network();
     test_power_cut_putting_back_never_pairs_the_wrong_proxy();
     test_a_failed_proxy_erase_stops_the_password();

@@ -122,6 +122,18 @@ class MicRingTest(unittest.TestCase):
         return info, rows[:-1]
 
 
+    def test_s3_18_follows_cover_glass(self) -> None:
+        board = (MUSE / "boards/board_waveshare_s3_18.c").read_text()
+        self.assertRegex(board, r"\.corner_px\s*=\s*56,")
+        info, rows = self.run_ring(368, 448, False, 56)
+        self.assertEqual(info["windows_match"], "1")
+        self.assertEqual(info["width"], "8")
+        for row in (rows[16], rows[-17]):
+            # The visible arc crosses the diagonal near (16,16). The centre stays clear.
+            self.assertEqual(row[16], "R")
+            self.assertEqual(row[-17], "R")
+            self.assertEqual(row[184], ".")
+
     def test_state_listener_and_off(self) -> None:
         info, rows = self.run_ring(64, 64, True)
         self.assertEqual(info["off_painted"], "0")

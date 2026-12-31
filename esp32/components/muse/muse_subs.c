@@ -166,15 +166,31 @@ static int measure(void *ctx, const char *s, int n)
     return w;
 }
 
-static int bpp_of(lv_font_glyph_format_t f)
+/* A glyph's coverage as LVGL draws it, decoded into an A8 draw buffer over
+ * s_glyph (grown to the largest glyph met; under s_lock, as render_locked is).
+ * Never the font's stored bits: a compressed font, the Noto Sans SC fallback,
+ * stores them RLE-encoded. NULL with no memory for it, or no bitmap. */
+static uint8_t *s_glyph;
+static size_t s_glyph_size;
+
+static const lv_draw_buf_t *glyph_coverage(lv_font_glyph_dsc_t *g, lv_draw_buf_t *db)
 {
-    switch (f) {
-    case LV_FONT_GLYPH_FORMAT_A1: return 1;
-    case LV_FONT_GLYPH_FORMAT_A2: return 2;
-    case LV_FONT_GLYPH_FORMAT_A4: return 4;
-    case LV_FONT_GLYPH_FORMAT_A8: return 8;
-    default: return 0;
+    uint32_t stride = lv_draw_buf_width_to_stride(g->box_w, LV_COLOR_FORMAT_A8);
+    size_t size = (size_t)stride * g->box_h;
+    if (size > s_glyph_size) {
+        heap_caps_free(s_glyph);
+        s_glyph_size = 0;
+        s_glyph = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_glyph) {
+            return NULL;
+        }
+        s_glyph_size = size;
     }
+    if (lv_draw_buf_init(db, g->box_w, g->box_h, LV_COLOR_FORMAT_A8, stride, s_glyph, (uint32_t)s_glyph_size) !=
+        LV_RESULT_OK) {
+        return NULL;
+    }
+    return lv_font_get_glyph_bitmap(g, db) ? db : NULL;
 }
 
 /* One line of text into an A8 buffer of the band's size, its top at y. */
@@ -190,28 +206,26 @@ static void draw_line(uint8_t *buf, int x0, int y, const char *s)
         if (!glyph(cp, nx, &g)) {
             continue;
         }
-        int bpp = bpp_of(g.format);
-        if (bpp && g.box_w && g.box_h) {
-            /* The font's own bits (lv_font_get_glyph_bitmap would expand them into an A8 draw buffer). */
-            g.req_raw_bitmap = 1;
-            const uint8_t *bm = g.resolved_font->get_glyph_bitmap ? g.resolved_font->get_glyph_bitmap(&g, NULL) : NULL;
+        lv_draw_buf_t db;
+        const lv_draw_buf_t *bm = NULL;
+        if (g.format > LV_FONT_GLYPH_FORMAT_NONE && g.format < LV_FONT_GLYPH_FORMAT_IMAGE && g.box_w && g.box_h) {
+            bm = glyph_coverage(&g, &db);
+        }
+        if (bm) {
             int gx = x + g.ofs_x;
             int gy = y + (s_font->line_height - s_font->base_line) - g.box_h - g.ofs_y;
-            int stride_bits = g.stride ? g.stride * 8 : g.box_w * bpp;
-            int maxv = (1 << bpp) - 1;
-            for (int r = 0; bm && r < g.box_h; r++) {
+            for (int r = 0; r < g.box_h; r++) {
                 int py = gy + r;
                 if (py < 0 || py >= s_bh) {
                     continue;
                 }
+                const uint8_t *row = bm->data + (size_t)r * bm->header.stride;
                 for (int c = 0; c < g.box_w; c++) {
                     int px = gx + c;
                     if (px < 0 || px >= s_bw) {
                         continue;
                     }
-                    int bit = r * stride_bits + c * bpp;
-                    int v = (bm[bit >> 3] >> (8 - bpp - (bit & 7))) & maxv;
-                    uint8_t a = (uint8_t)(v * 255 / maxv);
+                    uint8_t a = row[c];
                     uint8_t *d = &buf[py * s_bw + px];
                     if (a > *d) {
                         *d = a;

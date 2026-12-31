@@ -440,6 +440,13 @@ bool muse_link_wifi_set(const char *ssid, const char *pass)
     return true;
 }
 
+void muse_link_wifi_join(const char *ssid)
+{
+    if (s_ops && s_ops->wifi_join) {
+        s_ops->wifi_join(ssid);
+    }
+}
+
 bool muse_link_ble_started(void)
 {
     return s_ops && s_ops->ble_started && s_ops->ble_started();

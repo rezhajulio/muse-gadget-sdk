@@ -59,8 +59,9 @@ typedef struct {
     int remaining_mah, full_mah;
     /* A battery is connected but this reading has no percentage for it
      * (battery_pct -1): the gauge off, or a read that failed. Set only by a
-     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
-     * elsewhere. Last, so a board's positional reading keeps its meaning. */
+     * reader that can tell the two apart (muse_pmu_read_power_gauged, the AI
+     * Passport's CW2017); false elsewhere. Last, so a board's positional
+     * reading keeps its meaning. */
     bool battery_pct_unknown;
 } muse_power_t;
 

@@ -14,7 +14,7 @@
 
 # The UI's LVGL must be the lvgl/lvgl component (lvgl__lvgl in ESP-IDF): the
 # build compiles fixed copies of some of its files (cmake/lvgl_transform_fix.cmake,
-# cmake/lvgl_draw_buf_fix.cmake) into that component only. LVGL in a component
+# cmake/lvgl_draw_buf_fix.cmake, cmake/lvgl_font_fix.cmake) into that component only. LVGL in a component
 # of another name, alone or beside lvgl__lvgl (a copy in a product's
 # components/, a renamed fork), would build unfixed, so the build stops
 # instead. A component holds LVGL when its directory, or a directory one level
@@ -70,7 +70,8 @@ function(muse_lvgl_check_component)
         list(JOIN found ", " names)
         message(FATAL_ERROR
             "LVGL is in the component(s) ${names}: the build's LVGL fixes (cmake/lvgl_transform_fix.cmake, "
-            "cmake/lvgl_draw_buf_fix.cmake) only reach lvgl__lvgl, the lvgl/lvgl component, so this LVGL would "
+            "cmake/lvgl_draw_buf_fix.cmake, cmake/lvgl_font_fix.cmake) only reach lvgl__lvgl, the lvgl/lvgl "
+            "component, so this LVGL would "
             "build unfixed. Use lvgl/lvgl as components/muse/idf_component.yml pins it (esp32/AGENTS.md, "
             "Configuration gotchas).")
     endif()
@@ -165,7 +166,8 @@ function(muse_lvgl_check_sources)
         list(JOIN found ", " names)
         message(FATAL_ERROR
             "LVGL's sources are compiled by the target(s) ${names}: the build's LVGL fixes "
-            "(cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake) only reach lvgl__lvgl's, so those "
+            "(cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake, cmake/lvgl_font_fix.cmake) only "
+            "reach lvgl__lvgl's, so those "
             "would build unfixed. Leave LVGL's files to lvgl/lvgl as components/muse/idf_component.yml pins it "
             "(esp32/AGENTS.md, Configuration gotchas).")
     endif()

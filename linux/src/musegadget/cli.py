@@ -335,7 +335,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                     stats = call.mic_stats
                     print(f"Mic: {stats.sent_seconds:.3f} s sent, "
                           f"{stats.muted_seconds:.3f} s muted by threshold ({stats.muted_fraction:.1%}), "
-                          f"{stats.below_threshold_frames} frame(s) below threshold.", file=report)
+                          f"{stats.below_threshold_frames} frame(s) below threshold, "
+                          f"{stats.gated_seconds:.3f} s discarded by input gate.", file=report)
         finally:
             stop.set()
             try:
@@ -584,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--mic-threshold", type=_mic_threshold, default=0,
                        help="optional RMS mic gate, 0 disables it (range 0–32767)")
     voice.add_argument("--mic-stats", action="store_true",
-                       help="report how much input --mic-threshold muted after each voice-only call")
+                       help="report threshold muting and input discarded by the gate after each voice-only call")
     voice.add_argument("--idle-timeout", type=positive_seconds, default=45,
                        help="hang up after this many inactive seconds (default: %(default)s)")
     voice.add_argument("--overall-timeout", type=positive_seconds, default=300,

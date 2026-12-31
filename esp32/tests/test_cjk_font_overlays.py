@@ -17,7 +17,9 @@ through ESP-IDF's Kconfig parser on the real CJK stanzas: off in every board's
 own overlays (opt-in), Unifont with sdkconfig.muse-cjk (MUSE_CJK=1) on every
 board, Noto Sans SC in its place with sdkconfig.muse-cjk-noto or Noto Sans TC
 with sdkconfig.muse-cjk-noto-tc, and the 24 px Noto Sans KR font only where a
-builder asks for it on the ESP-Mosaico, the one layout sized for it."""
+builder asks for it on the ESP-Mosaico, the one layout sized for it. Noto Sans
+SC, stored with LVGL's font compression, turns LVGL's decoder on; nothing else
+does."""
 
 from pathlib import Path
 import re
@@ -31,6 +33,8 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = ("MUSE_CJK_FONT", "MUSE_CJK_FONT_NOTO", "MUSE_CJK_FONT_NOTO_TC", "MUSE_CJK_FONT_24")
+# LVGL's options the fonts select.
+LVGL = ("LV_FONT_FMT_TXT_LARGE", "LV_USE_FONT_COMPRESSED")
 MOSAICO = "esp-mosaico"
 # Full-UI boards whose layouts aren't sized for 24 px captions: a 360 px round
 # panel, a 320x240 compact band and a 480 px square.
@@ -56,7 +60,7 @@ class CjkFontOverlays(unittest.TestCase):
             blocks.append(match.group())
         # The real stanzas; only what they depend on or select is stubbed.
         boards = sorted({board_symbol(p) for p in (MOSAICO,) + OTHERS})
-        external = ("MUSE_ENABLED", "MUSE_UI_FREEINK", "LV_FONT_FMT_TXT_LARGE") + tuple(boards)
+        external = ("MUSE_ENABLED", "MUSE_UI_FREEINK") + LVGL + tuple(boards)
         text = 'mainmenu "CJK font overlays test"\n'
         text += "\n".join('config %s\n    bool "%s"\n' % (name, name) for name in external)
         text += "\n".join(blocks)
@@ -74,12 +78,14 @@ class CjkFontOverlays(unittest.TestCase):
                 asked.write_text(ask)
                 config.load_config(str(asked), replace=False)
             self.assertEqual(config.syms[board_symbol(profile)].str_value, "y")
+            self.lvgl = {name: config.syms[name].str_value for name in LVGL}
             return {name: config.syms[name].str_value for name in FONTS}
 
     def test_every_boards_own_overlays_leave_the_fonts_off(self):
         for profile in (MOSAICO,) + OTHERS:
             with self.subTest(profile=profile):
                 self.assertEqual(self.compose(profile), dict.fromkeys(FONTS, "n"))
+                self.assertEqual(self.lvgl["LV_USE_FONT_COMPRESSED"], "n")
 
     def built(self, *fonts):
         """FONTS' values with only `fonts` on."""
@@ -89,12 +95,16 @@ class CjkFontOverlays(unittest.TestCase):
         for profile in (MOSAICO,) + OTHERS:
             with self.subTest(profile=profile):
                 self.assertEqual(self.compose(profile, "muse-cjk"), self.built("MUSE_CJK_FONT"))
+                self.assertEqual(self.lvgl["LV_USE_FONT_COMPRESSED"], "n")
 
     def test_a_noto_overlay_takes_unifonts_place_alone(self):
         for overlay, font in (("muse-cjk-noto", "MUSE_CJK_FONT_NOTO"), ("muse-cjk-noto-tc", "MUSE_CJK_FONT_NOTO_TC")):
             for profile in (MOSAICO,) + OTHERS:
                 with self.subTest(overlay=overlay, profile=profile):
                     self.assertEqual(self.compose(profile, overlay), self.built("MUSE_CJK_FONT", font))
+                    # muse_font_cjk_noto_16.c is stored compressed: without the decoder it draws blank.
+                    self.assertEqual(self.lvgl["LV_USE_FONT_COMPRESSED"],
+                                     "y" if font == "MUSE_CJK_FONT_NOTO" else "n")
 
     def test_only_one_font_replaces_unifont(self):
         """Noto Sans TC gives way to the other two."""

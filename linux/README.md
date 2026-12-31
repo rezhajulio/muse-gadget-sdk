@@ -210,6 +210,11 @@ latency doesn't cut off the end of a reply or reopen the mic while it plays,
 and the mic gate also waits out the input latency, so the microphone's late
 capture of the reply doesn't go to Muse as your speech.
 
+When live audio closes, a warning reports any input overflow or output
+underflow flagged by PortAudio. These are counts of affected callbacks.
+If they accompany missing microphone audio or speaker crackle, compare
+another run with a higher `MUSEGADGET_PA_LATENCY`.
+
 Half duplex is the default: microphone input is gated during audible playback
 and a short settling tail. Silent media does not mute the mic or extend idle
 life. `--full-duplex` disables this echo protection; use headphones or your own
@@ -244,10 +249,16 @@ and still pass through. The muted time includes already silent frames that
 the threshold replaced. It cannot tell you how much speech was lost.
 Both durations exclude discarded input and the silence generated after EOF.
 
+The separate input gate duration counts source samples the client discarded
+before sending, for example during a hold or half-duplex playback, including
+frames invalidated while waiting to send. A paused WAV does not count as
+discarded audio. This is not a measure of speech, device capture overruns
+or suppression on the server.
+
 In Python, `VoiceCall(..., collect_mic_stats=True)` makes the same counters
 available as `call.mic_stats` (otherwise `None`). Read `sent_seconds`,
-`muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent)
-and `below_threshold_frames`. The counters stay local and retain no audio.
+`muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent),
+`below_threshold_frames` and `gated_seconds`. The counters stay local and retain no audio.
 
 With `VoiceCall(..., on_event=callback)`, the callback receives
 `InputSuppressed()` once when the server explicitly suppresses the current

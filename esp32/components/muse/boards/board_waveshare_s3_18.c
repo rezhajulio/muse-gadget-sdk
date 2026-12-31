@@ -257,6 +257,7 @@ static const muse_board_t s_board = {
     .width = BSP_LCD_H_RES,
     .height = BSP_LCD_V_RES,
     .round = false,
+    .corner_px = 56,   /* rounded cover glass on the 368 x 448 panel */
     .touch = true,
     .diagonal_in = 1.8f,
     .talk_button = "boot",

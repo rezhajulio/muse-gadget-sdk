@@ -16,7 +16,8 @@
 
 /* The button menu's real LVGL layout on a screen size, in English or (built
  * with CONFIG_MUSE_UI_LANG_VI) Vietnamese: the title clears the list, pages
- * stay above the hints and every line of a long page can be reached. */
+ * stay above the hints and every line of a long page can be reached. And what
+ * its Battery row, Status page and battery page say for each kind of reading. */
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -36,6 +37,8 @@ static muse_board_t test_board = {
 };
 const muse_board_t *muse_board = &test_board;
 static int power_offs, resets;
+static muse_power_t s_reading = { .battery_pct = 62 };   /* muse_state_power()'s */
+static int s_meter_start = 100, s_meter_now = 62;         /* the battery meter's run */
 
 const esp_app_desc_t *esp_app_get_description(void)
 {
@@ -64,8 +67,8 @@ void muse_battery_read(muse_battery_t *b)
     memset(b, 0, sizeof(*b));
     b->started = b->running = true;
     b->secs = 3 * 3600 + 25 * 60;
-    b->pct_start = 100;
-    b->pct_now = 62;
+    b->pct_start = s_meter_start;
+    b->pct_now = s_meter_now;
     b->screen_off_pm = 801;
     b->slept_pm = 734;
     b->sleeps = 1234;
@@ -95,7 +98,7 @@ void muse_wifi_status(muse_wifi_status_t *out)
     strlcpy(out->ssid, "Nhà Minh Tầng 2", sizeof(out->ssid));
     strlcpy(out->ip, "192.168.100.123", sizeof(out->ip));
 }
-muse_power_t muse_state_power(void) { return (muse_power_t){ .battery_pct = 62 }; }
+muse_power_t muse_state_power(void) { return s_reading; }
 void muse_state_set_caption(const char *fmt, ...) { (void)fmt; }
 void muse_state_set_asleep(bool v) { (void)v; }
 void muse_input_request_power_off(void) { power_offs++; }
@@ -180,6 +183,51 @@ static int read_page(view_t view)
     return steps;
 }
 
+/* Line n of the page shown, after its label's column. */
+static const char *page_value(int n)
+{
+    static char line[128];
+    const char *s = lv_label_get_text(s_page);
+    for (; n > 0; n--) {
+        s = strchr(s, '\n');
+        assert(s);
+        s++;
+    }
+    size_t len = strcspn(s, "\n");
+    assert(len < sizeof(line));
+    memcpy(line, s, len);
+    line[len] = '\0';
+    char *v = strchr(line, ' ');
+    assert(v);
+    while (*v == ' ') {
+        v++;
+    }
+    return v;
+}
+
+static void says(const char *where, const char *got, const char *want)
+{
+    if (strcmp(got, want)) {
+        fprintf(stderr, "%s: \"%s\", not \"%s\"\n", where, got, want);
+        exit(1);
+    }
+}
+
+/* A reading and the meter's run: the Battery row's value, the Status page's Power and the battery page's Batt. */
+static void battery_shows(muse_power_t reading, int start, int now, const char *row, const char *power,
+                          const char *batt)
+{
+    s_reading = reading;
+    s_meter_start = start;
+    s_meter_now = now;
+    show(VIEW_LIST);
+    says("Battery row", lv_label_get_text(s_values[ITEM_BATTERY]), row);
+    show(VIEW_STATUS);
+    says("Status page's Power", page_value(5), power);
+    show(VIEW_BATTERY);
+    says("battery page's Batt", page_value(1), batt);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 3);
@@ -220,5 +268,19 @@ int main(int argc, char **argv)
         assert(status > 0 && battery > 0);
     }
 #endif
+
+    battery_shows((muse_power_t){ .battery_pct = 62, .battery_mv = 3870 }, 100, 62, "62%", "62%", "100>62%");
+    battery_shows((muse_power_t){ .battery_pct = 62, .usb = true, .charging = true }, 100, 62, "USB", "62% +",
+                  "100>62%");
+    /* No battery, on USB or with no USB sense: USB, as ever. */
+    battery_shows((muse_power_t){ .battery_pct = -1, .usb = true }, 100, 62, "USB", "USB", "100>62%");
+    battery_shows((muse_power_t){ .battery_pct = -1 }, 100, 62, "USB", "USB", "100>62%");
+    /* A battery whose percentage isn't read yet (the AI Passport's gauge at 0 mV), the meter's run begun without one:
+     * unknown, as Settings shows it, never USB or -1. */
+    battery_shows((muse_power_t){ .battery_pct = -1, .battery_pct_unknown = true }, -1, -1, "-", "-", "-");
+    battery_shows((muse_power_t){ .battery_pct = -1, .battery_pct_unknown = true, .usb = true, .charging = true },
+                  -1, -1, "USB", "- +", "-");
+    /* Then the gauge's first voltage: its percentage, and the run starts over from it. */
+    battery_shows((muse_power_t){ .battery_pct = 50, .battery_mv = 3840 }, 50, 50, "50%", "50%", "50>50%");
     return 0;
 }

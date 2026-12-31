@@ -12,9 +12,15 @@
 #include "muse_avatar.h"
 #include "muse_pixel.h"
 #include "muse_avatar_pack.h"
+/* LVGL refresh boundaries. All strip readers keep their own references. */
+void muse_avatar_motion_refresh(bool begin);
 /* UI asks for a clip each visible home frame. Missing rigs keep the personal
  * frame; pet/speech feedback is applied to it by the UI, never another avatar. */
 void muse_avatar_motion_tick(const muse_pose_t *pose);
+/* Set by the UI every frame: a volume drag, or the tiles moving or off the
+ * face. While it holds, the worker pauses at once, as it does 200 ms after the
+ * UI's frames stop, and tick neither renews the UI's demand nor starts it. */
+void muse_avatar_motion_swiping(bool active);
 const muse_avatar_image_t *muse_avatar_motion_acquire(void);
 void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);
 void muse_avatar_motion_enable(bool enabled);
@@ -34,7 +40,10 @@ bool muse_avatar_motion_frees(size_t need);
 bool muse_avatar_motion_playing(void);
 /* While a yield holds playback off: let go of the frame it kept on screen
  * (the still shows until playback resumes), for a caller whose attempt that
- * frame leaves short of room. True if there was one. */
+ * frame leaves short of room. A display refresh under way keeps its frame to
+ * its end: this waits up to half a second for it to let go, so the room is
+ * normally back on return (not while another reader, such as a console
+ * export, still holds the frame). True if there was one. */
 bool muse_avatar_motion_drop_frame(void);
 void muse_avatar_motion_status(void);
 void muse_avatar_motion_seen(uint32_t revision);

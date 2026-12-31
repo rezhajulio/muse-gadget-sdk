@@ -105,6 +105,7 @@ static const char *TAG = "link.muse";
 #define KEEP_RELOAD     BIT3    // Link may have changed the saved networks
 #define KEEP_PROXY      BIT5    // persist a per-network proxy on the keeper
 #define KEEP_FORGET     BIT4    // forget the networks marked in s_saved
+#define KEEP_JOIN       BIT6    // join the saved network s_want names
 
 #define CONNECT_TIMEOUT_MS 20000
 #define RETRY_MIN_US (5LL * 1000 * 1000)
@@ -131,6 +132,8 @@ static muse_task_slot_t s_boot_slot;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_ssid[MUSE_SSID_MAX + 1];      // the first saved network
 static char s_pass[MUSE_PASS_MAX + 1];
+static char s_want[MUSE_SSID_MAX + 1];      // KEEP_JOIN: a saved network chosen after any change in s_ssid
+static bool s_unsaved;          // s_ssid/s_pass are a change for the keeper to write
 static uint32_t s_creds_gen;
 static volatile bool s_linked;
 static volatile bool s_joining;
@@ -169,12 +172,17 @@ static void keeper_kick(uint32_t bits) {
 }
 
 // Refreshes the copies from NVS, unless Muse's changes aren't written yet.
-// Returns true if the first network changed.
+// Returns true if the first network changed. A first network whose name is
+// there but can't be read keeps its copy, password and all: taken for none,
+// it would leave the network in use (no saved network: Wi-Fi stops). A
+// password that can't be read is none known, never the copy's, which may be
+// another network's.
 static bool load_creds(void) {
     char ssid[MUSE_SSID_MAX + 1] = {0};
     char pass[MUSE_PASS_MAX + 1] = {0};
-    if (!config_get_str("ssid", ssid, sizeof(ssid))) ssid[0] = '\0';
+    bool ssid_read = config_get_str("ssid", ssid, sizeof(ssid)) || config_key_lookup("ssid") == CONFIG_KEY_NOT_FOUND;
     if (!config_get_str("password", pass, sizeof(pass))) pass[0] = '\0';
+    if (!ssid_read) ESP_LOGW(TAG, "the first saved wifi network's name can't be read; keeping its copy");
     saved_net_t *saved = malloc(sizeof(s_saved));
     int n = -1;
     wifi_known_list_t *list = malloc(sizeof(*list));
@@ -191,7 +199,7 @@ static bool load_creds(void) {
     bool changed = false;
     portENTER_CRITICAL(&s_lock);
     if (!s_editing) {
-        if (strcmp(ssid, s_ssid) != 0 || strcmp(pass, s_pass) != 0) {
+        if (ssid_read && (strcmp(ssid, s_ssid) != 0 || strcmp(pass, s_pass) != 0)) {
             strlcpy(s_ssid, ssid, sizeof(s_ssid));
             strlcpy(s_pass, pass, sizeof(s_pass));
             s_creds_gen++;
@@ -307,6 +315,8 @@ static void op_wifi_set(const char *ssid, const char *pass) {
     portENTER_CRITICAL(&s_lock);
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
     strlcpy(s_pass, ssid[0] ? pass : "", sizeof(s_pass));
+    s_want[0] = '\0';
+    s_unsaved = true;
     s_creds_gen++;
     s_fail[0] = '\0';
     if (!s_editing) s_edit_setup_gen = app_setup_generation();
@@ -336,6 +346,37 @@ static void op_wifi_set(const char *ssid, const char *pass) {
     }
     portEXIT_CRITICAL(&s_lock);
     keeper_kick(KEEP_SAVE);
+}
+
+// Joins a saved network as it's saved. Apart from op_wifi_set(), so it never
+// replaces a password the keeper hasn't written yet. Tapping the network in
+// use changes nothing (no write, no reload) and drops an earlier choice not
+// written yet: the last tap wins. Unless a change still to come would leave
+// it (a password or network not written yet, or a choice written and not
+// joined yet): then it's chosen like any other.
+static void op_wifi_join(const char *ssid) {
+    bool in_use = false;
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE   // a BLE-only gadget never brings Wi-Fi up
+    wifi_ap_record_t ap;
+    in_use = wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK
+             && strcmp((const char *)ap.ssid, ssid) == 0;
+#endif
+    bool found = false;
+    portENTER_CRITICAL(&s_lock);
+    if (in_use && !s_unsaved && !s_chosen) {
+        s_want[0] = '\0';
+    } else {
+        for (int i = 0; i < s_saved_count && !found; i++) {
+            found = !s_saved[i].forgotten && strcmp(s_saved[i].ssid, ssid) == 0;
+        }
+    }
+    if (found) {
+        strlcpy(s_want, ssid, sizeof(s_want));
+        if (!s_editing) s_edit_setup_gen = app_setup_generation();
+        s_editing = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (found) keeper_kick(KEEP_JOIN);
 }
 
 static int op_wifi_saved(muse_wifi_saved_t *out, int max) {
@@ -395,6 +436,7 @@ static void op_wifi_forget(const char *ssid) {
     for (int i = 0; i < s_saved_count; i++) {
         if (strcmp(s_saved[i].ssid, ssid) == 0) {
             s_saved[i].forgotten = true;
+            if (strcmp(s_want, ssid) == 0) s_want[0] = '\0';
             if (!s_editing) s_edit_setup_gen = app_setup_generation();
             s_editing = true;
             found = true;
@@ -545,6 +587,7 @@ static const muse_link_ops_t s_ops = {
     .wifi_apply = op_wifi_apply,
     .wifi_get = op_wifi_get,
     .wifi_set = op_wifi_set,
+    .wifi_join = op_wifi_join,
     .wifi_scan = op_wifi_scan,
     .wifi_scanning = op_wifi_scanning,
     .wifi_scan_results = op_wifi_scan_results,
@@ -604,7 +647,7 @@ static void reload_creds(uint32_t *joined_gen) {
 }
 
 // Writes Muse's changes to the saved networks: s_ssid/s_pass go first, then
-// the ones marked forgotten go. Leaves a forgotten network that's in use.
+// the one chosen to join moves up, then the ones marked forgotten go. Leaves a forgotten network that's in use.
 // Under the setup operation gate, so none lands during a reset's erase (held
 // until its restart); changes made under an earlier setup are dropped and the
 // copies reload from NVS. false: the gate was busy, try again soon.
@@ -618,7 +661,7 @@ static bool save_saved(uint32_t pending, int64_t *next_try) {
     waiting = false;
     char gone[MUSE_WIFI_SAVED_MAX][MUSE_SSID_MAX + 1];
     int n_gone = 0;
-    char ssid[MUSE_SSID_MAX + 1], pass[MUSE_PASS_MAX + 1];
+    char ssid[MUSE_SSID_MAX + 1], pass[MUSE_PASS_MAX + 1], want[MUSE_SSID_MAX + 1];
     portENTER_CRITICAL(&s_lock);
     // Before reading the copies: a change after this marks them again.
     s_editing = false;
@@ -628,6 +671,11 @@ static bool save_saved(uint32_t pending, int64_t *next_try) {
     }
     strlcpy(ssid, s_ssid, sizeof(ssid));
     strlcpy(pass, s_pass, sizeof(pass));
+    strlcpy(want, s_want, sizeof(want));
+    s_want[0] = '\0';
+    // Taken with what it writes, never from a notification that may come later.
+    pending = s_unsaved ? pending | KEEP_SAVE : pending & ~(uint32_t)KEEP_SAVE;
+    s_unsaved = false;
     // As op_wifi_set() judged it.
     bool hidden = ssid[0] && s_saved_count && strcmp(s_saved[0].ssid, ssid) == 0 && s_saved[0].hidden;
     portEXIT_CRITICAL(&s_lock);
@@ -635,6 +683,7 @@ static bool save_saved(uint32_t pending, int64_t *next_try) {
         ESP_LOGW(TAG, "wifi changes made before the pairing changed hands; dropped");
         pending = 0;
         n_gone = 0;
+        want[0] = '\0';
     }
 
     if (pending & KEEP_SAVE) {
@@ -642,8 +691,22 @@ static bool save_saved(uint32_t pending, int64_t *next_try) {
         app_wifi_set_credentials(ssid, pass, hidden && !wifi_mgr_cached_scan_has(ssid));
     }
     network_proxy_wipe(pass, sizeof(pass));
+    wifi_ap_record_t ap;
+    // The network in use stays up, unless its password just changed.
+    if (want[0] && !(pending & KEEP_SAVE) && wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK
+        && strcmp((const char *)ap.ssid, want) == 0) {
+        want[0] = '\0';
+    }
+    // One that can't be joined as saved leaves the connection as it is.
+    if (want[0] && app_wifi_choose(want)) {
+        portENTER_CRITICAL(&s_lock);
+        s_creds_gen++;   // rejoin
+        s_fail[0] = '\0';
+        s_chosen = true;
+        s_away = false;
+        portEXIT_CRITICAL(&s_lock);
+    }
     if (n_gone) {
-        wifi_ap_record_t ap;
         bool on = wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
         for (int i = 0; i < n_gone; i++) {
             if (on && strcmp((const char *)ap.ssid, gone[i]) == 0) {
@@ -736,9 +799,9 @@ static void keeper_task(void *arg) {
     stack_monitor_t stack = STACK_MONITOR_INIT;
 
     for (;;) {
-        if ((pending & (KEEP_SAVE | KEEP_FORGET)) && !save_saved(pending, &next_try)) {
-            retry = pending & (KEEP_SAVE | KEEP_FORGET);
-        } else if (pending & (KEEP_SAVE | KEEP_FORGET)) {
+        if ((pending & (KEEP_SAVE | KEEP_JOIN | KEEP_FORGET)) && !save_saved(pending, &next_try)) {
+            retry = pending & (KEEP_SAVE | KEEP_JOIN | KEEP_FORGET);
+        } else if (pending & (KEEP_SAVE | KEEP_JOIN | KEEP_FORGET)) {
             reload_creds(&joined_gen);
             next_try = 0;
             backoff = RETRY_MIN_US;

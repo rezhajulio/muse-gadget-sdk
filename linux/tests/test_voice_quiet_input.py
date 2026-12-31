@@ -188,3 +188,37 @@ def test_mic_stats_count_samples_and_distinguish_the_speech_tail(threshold, monk
             assert stats.muted_fraction == (3 / 8 if threshold else 0)
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("realtime", [True, False])
+def test_mic_stats_distinguish_discarded_live_input_from_paused_wav(realtime):
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, _):
+            call = VoiceCall(session, device_id="gadget-synthetic", collect_mic_stats=True)
+            read = asyncio.Event()
+            first = TONE[:480]  # 10 ms, not a full 40 ms frame
+
+            async def microphone():
+                await wait_until(lambda: call.held)
+                read.set()
+                yield first
+                await wait_until(lambda: not call.held)
+                yield TONE
+
+            task = asyncio.create_task(call.run(microphone(), Output(), realtime_input=realtime))
+            media, start = await admit(vm, extra=[{"type": "hatch.voice.switch_input_hold", "held": True}])
+            await read.wait()
+            await chunk(vm, media, line({"type": "hatch.voice.switch_input_hold", "held": False}))
+            if not realtime:
+                assert base64.b64decode((await next_event(vm))["audio"]) == first
+            assert base64.b64decode((await next_event(vm))["audio"]) == TONE
+            assert_quiet_append(await vm.next_frame())
+            await chunk(vm, media, end=True)
+            await hangup(vm, media, start, media_ended=True)
+            assert await task == "remote_end"
+            stats = call.mic_stats
+            assert stats.sent_samples == (960 if realtime else 1200)
+            assert stats.muted_samples == 0
+            assert stats.gated_seconds == (0.01 if realtime else 0.0)
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))

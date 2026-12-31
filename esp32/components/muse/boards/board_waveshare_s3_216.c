@@ -41,6 +41,9 @@
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #include "muse_lvgl_hold.h"
+#if CONFIG_CAPABILITIES_REGISTRY
+#include "qmi8658_device.h"
+#endif
 
 static const char *TAG = "board";
 
@@ -57,6 +60,15 @@ static muse_gpio_button_t s_key, s_boot;
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c init");
+#if CONFIG_CAPABILITIES_REGISTRY
+    /* QMI8658 IMU on the shared bus (INT1 17, INT2 21, polled): accel,
+     * gyro and orientation devices for apps. Logs and carries on without. */
+    const qmi8658_device_cfg_t imu = {
+        .bus = bsp_i2c_get_handle(), .addr = 0x6b,
+        .axis = {0, 1, 2}, .sign = {1, 1, 1},
+    };
+    qmi8658_device_register(&imu);
+#endif
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_key, KEY_GPIO), TAG, "key button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "boot button");
 

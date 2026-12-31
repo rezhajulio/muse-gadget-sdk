@@ -378,8 +378,10 @@ static void value_text(int item, char *buf, size_t n)
 #endif
     case ITEM_BATTERY:
         p = muse_state_power();
-        if (p.usb || p.battery_pct < 0) {
+        if (p.usb || (p.battery_pct < 0 && !p.battery_pct_unknown)) {
             strlcpy(buf, "USB", n);
+        } else if (p.battery_pct < 0) {
+            strlcpy(buf, "-", n);   /* a battery whose percentage the reading lacks, as Settings shows it */
         } else {
             snprintf(buf, n, "%d%%", p.battery_pct);
         }
@@ -403,6 +405,8 @@ static void status_text(char *buf, size_t n)
     char batt[16] = "USB";
     if (p.battery_pct >= 0) {
         snprintf(batt, sizeof(batt), "%d%%%s", p.battery_pct, p.charging ? " +" : "");
+    } else if (p.battery_pct_unknown) {
+        snprintf(batt, sizeof(batt), "-%s", p.charging ? " +" : "");   /* its percentage unread */
     }
     const char *phone = b.state == MUSE_BLE_OFF ? muse_lang_menu("Off")
                       : (b.state == MUSE_BLE_CONNECTED ? muse_lang_menu("Connected") : b.name);
@@ -432,12 +436,15 @@ static void battery_text(char *buf, size_t n)
         strlcpy(buf, "Unplug USB to\nmeasure how\nlong the\nbattery lasts.", n);
         return;
     }
-    char t[24], rate[24] = "-", full[24] = "-", wakes[24] = "-", off[24], slept[24], busy[24];
+    char t[24], pct[24] = "-", rate[24] = "-", full[24] = "-", wakes[24] = "-", off[24], slept[24], busy[24];
     int h = (int)(b.secs / 3600), m = (int)(b.secs / 60 % 60), rate10, full_h;
     if (h) {
         snprintf(t, sizeof(t), "%dh%02dm", h, m);
     } else {
         snprintf(t, sizeof(t), "%dm", m);
+    }
+    if (b.pct_start >= 0 && b.pct_now >= 0) {   /* -1: no percentage read yet */
+        snprintf(pct, sizeof(pct), "%d>%d%%", b.pct_start, b.pct_now);
     }
     if (muse_battery_drain(&b, &rate10, &full_h)) {
         snprintf(rate, sizeof(rate), "%d.%d%%/h", rate10 / 10, rate10 % 10);
@@ -450,9 +457,8 @@ static void battery_text(char *buf, size_t n)
     pm_text(off, b.screen_off_pm);
     pm_text(slept, b.slept_pm);
     pm_text(busy, b.busy_pm);
-    snprintf(buf, n, muse_lang_menu("%s %s\nBatt  %d>%d%%\nRate  %s\nFull  %s\nOff   %s\nSleep %s\nWakes %s\nBusy  %s"),
-             muse_lang_menu(b.running ? "On batt" : "Last run"), t, b.pct_start, b.pct_now, rate, full, off, slept,
-             wakes, busy);
+    snprintf(buf, n, muse_lang_menu("%s %s\nBatt  %s\nRate  %s\nFull  %s\nOff   %s\nSleep %s\nWakes %s\nBusy  %s"),
+             muse_lang_menu(b.running ? "On batt" : "Last run"), t, pct, rate, full, off, slept, wakes, busy);
 }
 
 /* A row the board offers: the call's only where a call works (muse_call_supported, as Settings and the home). */

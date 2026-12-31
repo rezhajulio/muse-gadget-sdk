@@ -3923,6 +3923,27 @@ For app authoring and the guide to send Muse, see
   whether the release has the fix (then drop the file) or re-derive the edits
   and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
   `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
+- LVGL 9.6.0's `src/font/fmt_txt/lv_font_fmt_txt.c` keeps its compressed-font
+  RLE decoder's state in one global (`font_rle`), changed with no lock, so two
+  glyphs decoded at once (the two software draw units, the subtitle band on
+  the video task) take each other's input mid-glyph: wrong pixels, and reads
+  past the font's bitmap. Only the Noto Sans SC caption font is compressed
+  (`CONFIG_MUSE_CJK_FONT_NOTO` selects `LV_USE_FONT_COMPRESSED`). The build
+  compiles a copy with upstream's fix, lvgl/lvgl#10976 (each decode its own
+  state) on 9.6.0's file, #10835 (no second byte read for bits that end on
+  the first), and a check of its own that the decoder got its two line
+  buffers (with no memory for them the glyph has no bitmap and isn't drawn,
+  where 9.6.0 wrote through NULL), `cmake/lvgl_font_fix.cmake` (the
+  firmware through `components/muse`, the simulator through its own
+  CMakeLists); configure
+  stops unless LVGL is 9.6.0, each edit matches and the copy has its pinned
+  sha256. Upstream's master has the first two, no release yet. **On an LVGL
+  version bump**, check whether the release has them (then drop the file) or
+  re-derive the edits and the hash (`tests/test_lvgl_font_fix.py` runs them on
+  `tests/vectors/lvgl/font_fmt_txt_9.6.0.c`; `tests/test_cjk_noto_compressed.py`
+  decodes the font on two threads at once, with an allocator that fails, and
+  through the subtitle band's glyph path, which draws LVGL's decoded pixels,
+  never a font's stored bits).
 - The LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a

@@ -12,10 +12,17 @@
 # SIMD, threads, tools, or unbounded libc allocation. The original BSD license
 # and patent grant remain in the pinned source archive.
 function(muse_avatar_add_webp target)
+    # DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24+; pass it only there so
+    # older CMake still configures and newer CMake stays warning-free.
+    set(_muse_extract_timestamp "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+        set(_muse_extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    endif()
     include(FetchContent)
     FetchContent_Declare(muse_avatar_webp
         URL "https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz"
         URL_HASH "SHA256=93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136"
+        ${_muse_extract_timestamp}
         SOURCE_SUBDIR muse-no-subproject)
     FetchContent_MakeAvailable(muse_avatar_webp)
     set(root "${muse_avatar_webp_SOURCE_DIR}")

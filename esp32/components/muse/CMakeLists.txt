@@ -244,6 +244,9 @@ if(CONFIG_MUSE_ENABLED)
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)
         list(APPEND srcs "boards/board_waveshare_s3_216.c" "boards/muse_lcd_bands.c")
+        if(CONFIG_CAPABILITIES_REGISTRY)
+            list(APPEND srcs "boards/qmi8658_device.c" "boards/imu_events.c")
+        endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_206)
         list(APPEND srcs "boards/board_waveshare_s3_206.c" "boards/muse_lcd_bands.c")
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_RLCD42)
@@ -526,6 +529,8 @@ elseif(CONFIG_MUSE_ENABLED)
     include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
     # And sizes a draw buffer in 32 bits (cmake/lvgl_draw_buf_fix.cmake).
     include("${COMPONENT_DIR}/../../cmake/lvgl_draw_buf_fix.cmake")
+    # And keeps its compressed-font decoder's state in one global (cmake/lvgl_font_fix.cmake).
+    include("${COMPONENT_DIR}/../../cmake/lvgl_font_fix.cmake")
     # esp_lvgl_adapter 0.6.4's pause handshake and interrupt-mode touch read
     # (cmake/esp_lvgl_adapter_fix.cmake). Here rather than in the application's
     # CMakeLists.txt, so a product that builds these components through

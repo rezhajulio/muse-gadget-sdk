@@ -770,6 +770,32 @@ def test_a_second_keyframe_is_requested_after_video_starts():
     assert asyncio.run(scenario()).plis >= 2  # one on connect, one after the first frame
 
 
+def test_full_duplex_live_input_can_be_cancelled_before_draining_buffered_capture():
+    async def scenario():
+        sent = []
+
+        class Media:
+            def send_audio(self, frame):
+                sent.append(frame)
+                if len(sent) == 1:
+                    asyncio.get_running_loop().call_soon(task.cancel)
+
+        async def live():
+            # LiveAudio can have eight 40 ms buffers ready without awaiting.
+            for _ in range(8):
+                yield bytes(1920)
+            await asyncio.Event().wait()
+
+        call = VideoCall(None, device_id="gadget-synthetic", video_output=None, half_duplex=False)
+        call.media = Media()
+        task = asyncio.create_task(call._input(live(), realtime=True))
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert 0 < len(sent) < 16  # two 20 ms sends per buffer
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_queued_wake_word_capture_is_paced_not_burst():
     # A wake word listener hands over its pre-roll and the capture queued while
     # the call started: video calls catch it up at three times real time, as

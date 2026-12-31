@@ -359,6 +359,7 @@ int muse_link_wifi_proxy_get(const char *ssid, network_proxy_config_t *out)
     return 0;
 }
 bool muse_link_wifi_proxy_set(const char *ssid, const network_proxy_config_t *proxy) { (void)ssid; (void)proxy; return false; }
+void muse_link_wifi_join(const char *ssid) { (void)ssid; }
 bool network_proxy_valid(const network_proxy_config_t *proxy) { return proxy && proxy->type == NETWORK_PROXY_OFF; }
 void network_proxy_wipe(void *data, unsigned len) { memset(data, 0, len); }
 void muse_avatar_refresh(void) {}

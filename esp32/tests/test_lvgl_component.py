@@ -12,8 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The build's LVGL fixes (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake)
-reach only lvgl__lvgl, the lvgl/lvgl component, so cmake/lvgl_component.cmake stops a
+"""The build's LVGL fixes (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake,
+cmake/lvgl_font_fix.cmake) reach only lvgl__lvgl, the lvgl/lvgl component, so cmake/lvgl_component.cmake stops a
 build whose LVGL is in a component of another name, alone or beside it, instead of
 building it unfixed, and once every target exists, one whose other targets compile
 LVGL's sources. This runs those checks with ESP-IDF's two property lookups stood in

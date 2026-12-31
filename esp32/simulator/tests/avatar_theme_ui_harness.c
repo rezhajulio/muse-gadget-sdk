@@ -27,9 +27,11 @@ static bool motion_missing;
 static unsigned motion_ticks;
 void muse_avatar_motion_seen(uint32_t revision) {(void)revision;}
 static muse_avatar_image_t moving={.data={pixels,4,4},.revision=0x80000001,.release=muse_avatar_release};
+void muse_avatar_motion_refresh(bool begin) { (void)begin; }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     (void)pose;motion_ticks++;
 }
+void muse_avatar_motion_swiping(bool active) { (void)active; }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(selected!=MUSE_AVATAR_PERSONAL || motion_missing) return NULL;
     refs++;return &moving;

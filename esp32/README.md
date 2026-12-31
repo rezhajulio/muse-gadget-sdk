@@ -240,9 +240,10 @@ keyboard remains available.
 
 ## Per-network proxy
 
-For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure
-Proxy** beneath the saved network. Select **Off**, **Manual: HTTP CONNECT** or
-**Manual: SOCKS5**, enter the server and port, optionally enter a username and
+For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Edit** beneath
+the saved network (**Configure Proxy** on the e-paper UI) and tap **Configure
+Proxy** to select **Off**, **Manual: HTTP CONNECT** or
+**Manual: SOCKS5**. Enter the server and port, optionally enter a username and
 password, then tap **Save**. The device confirms the NVS write and reconnects
 when editing the active network. Other remembered networks keep their own
 settings. Proxy servers are host names or unbracketed IP literals (127 bytes

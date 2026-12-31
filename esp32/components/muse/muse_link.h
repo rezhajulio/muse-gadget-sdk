@@ -76,6 +76,7 @@ typedef struct {
     void (*wifi_apply)(void);                     /* on/off or credentials changed */
     void (*wifi_get)(char *ssid, char *pass);     /* MUSE_SSID_MAX+1 / MUSE_PASS_MAX+1; pass may be NULL */
     void (*wifi_set)(const char *ssid, const char *pass);
+    void (*wifi_join)(const char *ssid);          /* a saved network, as it's saved */
     esp_err_t (*wifi_scan)(void);
     bool (*wifi_scanning)(void);
     int (*wifi_scan_results)(muse_wifi_ap_t *out, int max, uint32_t *gen);
@@ -260,6 +261,7 @@ void muse_link_reset_setup(void);
 /* The first saved network, owned by Link. Return false when Link hasn't registered. */
 bool muse_link_wifi_get(char *ssid, char *pass);
 bool muse_link_wifi_set(const char *ssid, const char *pass);
+void muse_link_wifi_join(const char *ssid);
 bool muse_link_ble_started(void);
 /* Requests on Link's session (noise_ctrl_req_* in main/noise_control.h); open returns 0 if down. */
 bool muse_link_req_ready(void);

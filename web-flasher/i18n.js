@@ -191,6 +191,8 @@ export const STRINGS = Object.freeze({
     "status.device.last": "Last command",
 
     "flash.tooSmall": "This build needs {needed} MB of flash, but this board has {size} MB. Check you picked the right board; nothing was changed on it.",
+    "flash.wrongVariant": "The selected model has {expected} MB of flash. This board has {size} MB. Check the model (1.75 or 1.75C) and select it again.",
+    "flash.unknownVariant": "Cannot verify the {expected} MB flash for this model. Reconnect in download mode and try again.",
     "flash.noMinimum": "The installer doesn't know how much flash this build needs, so nothing was changed on the board. Reload the page and install again.",
     "flash.invalidParts": "The firmware files do not match the install manifest or verification is unavailable. Reload the page and reconnect.",
     "flash.readbackFailed": "Firmware written, but the board did not return a checksum. Check the USB connection before trying again.",
@@ -387,6 +389,8 @@ export const STRINGS = Object.freeze({
     "status.device.last": "直前のコマンド結果",
 
     "flash.tooSmall": "このビルドには {needed} MB のフラッシュメモリが必要ですが、このボードには {size} MB しかありません。正しいボードを選択したか確認してください。ボードの内容は変更されていません。",
+    "flash.wrongVariant": "選択したモデルのフラッシュ容量は {expected} MB ですが、このボードは {size} MB です。モデル（1.75 または 1.75C）を確認して選び直してください。",
+    "flash.unknownVariant": "このモデルの {expected} MB のフラッシュ容量を確認できません。ダウンロードモードで再接続して、もう一度お試しください。",
     "flash.noMinimum": "このビルドに必要なフラッシュメモリの容量が分からないため、ボードの内容は変更されていません。ページを再読み込みして、もう一度インストールしてください。",
     "flash.invalidParts": "ファームウェアのファイルがマニフェストと一致しないか、検証できません。ページを再読み込みして再接続してください。",
     "flash.readbackFailed": "書き込み後にボードからチェックサムを取得できませんでした。USB 接続を確認してください。",
@@ -583,6 +587,8 @@ export const STRINGS = Object.freeze({
     "status.device.last": "Último comando",
 
     "flash.tooSmall": "Este firmware precisa de {needed} MB de memória flash, mas esta placa tem {size} MB. Confira se você escolheu a placa certa; nada foi alterado nela.",
+    "flash.wrongVariant": "O modelo selecionado tem {expected} MB de flash. Esta placa tem {size} MB. Confira o modelo (1.75 ou 1.75C) e selecione novamente.",
+    "flash.unknownVariant": "Não foi possível confirmar os {expected} MB de flash deste modelo. Reconecte no modo de download e tente de novo.",
     "flash.noMinimum": "O instalador não sabe de quanta memória flash este firmware precisa, então nada foi alterado na placa. Recarregue a página e instale de novo.",
     "flash.invalidParts": "Os arquivos do firmware não correspondem ao manifesto de instalação, ou a verificação não está disponível. Recarregue a página e conecte de novo.",
     "flash.readbackFailed": "O firmware foi gravado, mas a placa não devolveu a soma de verificação. Confira a conexão USB antes de tentar de novo.",

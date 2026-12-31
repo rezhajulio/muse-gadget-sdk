@@ -145,7 +145,7 @@ class _InputGated(Exception):
 
 @dataclass
 class MicStats:
-    """Source audio sent on one call, excluding generated silence after EOF.
+    """Source audio on one call, excluding generated silence after EOF.
 
     A frame below the RMS threshold can pass during the speech tail. Muted
     samples count only frames the threshold replaced, even if already silent.
@@ -154,6 +154,11 @@ class MicStats:
     sent_samples: int = 0
     muted_samples: int = 0
     below_threshold_frames: int = 0
+    gated_samples: int = 0  # discarded before sending, never part of sent_samples
+
+    @property
+    def gated_seconds(self) -> float:
+        return self.gated_samples / SAMPLE_RATE
 
     @property
     def sent_seconds(self) -> float:
@@ -1020,6 +1025,10 @@ class VoiceCall:
             last = max(last, min(now, self._audible_moved + _stall_seconds(room)))
         return last
 
+    def _record_gated_input(self, pcm: bytes, eof: bool) -> None:
+        if self.mic_stats is not None and not eof:
+            self.mic_stats.gated_samples += len(pcm) // 2
+
     async def _input(self, source, realtime: bool) -> None:
         # Let the watchdog own the readiness deadline. On Python 3.9,
         # wait_for(Event.wait()) can swallow cancellation racing with readiness.
@@ -1046,6 +1055,7 @@ class VoiceCall:
             position = self._source_bytes  # in the capture, whether sent or dropped
             self._source_bytes += 0 if eof else len(pcm)
             if realtime and not eof and self._gated():
+                self._record_gated_input(pcm, eof)
                 continue
             while self._gated():
                 await asyncio.sleep(FRAME_SECONDS)
@@ -1068,9 +1078,11 @@ class VoiceCall:
             # A hold/playback cycle during pacing invalidates this frame even
             # if the gate reopened before we woke up.
             if epoch != self._mic_epoch:
+                self._record_gated_input(pcm, eof)
                 continue
             if self._gated():
                 if realtime and not eof:
+                    self._record_gated_input(pcm, eof)
                     continue
                 while self._gated():
                     await asyncio.sleep(FRAME_SECONDS)
@@ -1079,6 +1091,7 @@ class VoiceCall:
                                              "audio": base64.b64encode(pcm).decode("ascii"),
                                              "send_timestamp_ms": int(time.time() * 1000)})
             except _InputGated:
+                self._record_gated_input(pcm, eof)
                 continue  # Never replay a frame invalidated while it waited for the wire.
             # Only sent speech gets a tail. Keep its original capture time.
             if speech:
